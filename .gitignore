@@ -1,0 +1,10 @@
+.DS_Store
+.env
+.env.*
+!.env.example
+*.key
+*.p12
+.dart_tool/
+.pub-cache/
+.flutter-plugins-dependencies
+build/
