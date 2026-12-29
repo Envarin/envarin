@@ -450,8 +450,34 @@ impl Graph {
         let mut doc = snapshot.open(h)?;
         let target = self.docs.get_mut(&self.target).ok_or(Error::Invalid)?;
         doc.defaults = std::mem::take(&mut target.defaults);
+        doc.schemas = std::mem::take(&mut target.schemas);
         *target = doc;
         self.finish(h, "edit", "all")
+    }
+
+    pub(super) fn schema(
+        mut self,
+        h: &Holder,
+        layer: String,
+        contract: Option<Value>,
+    ) -> Result<Value> {
+        let global = matches!(layer.as_str(), "repository" | "project");
+        ensure(
+            global
+                || (layer.len() == 36 && layer.bytes().all(|c| c.is_ascii_hexdigit() || c == b'-')),
+        )?;
+        let doc = self.docs.get_mut(&self.target).ok_or(Error::Invalid)?;
+        if let Some(contract) = contract {
+            let revision = self.heads[&self.target]
+                .revision
+                .checked_add(1)
+                .ok_or(Error::Invalid)?;
+            doc.schemas
+                .insert(layer.clone(), schema::Installed { revision, contract });
+        } else {
+            ensure(doc.schemas.remove(&layer).is_some())?;
+        }
+        self.finish(h, "edit", if global { "all" } else { &layer })
     }
 
     fn finish(mut self, h: &Holder, source: &str, scope: &str) -> Result<Value> {
@@ -475,6 +501,26 @@ impl Graph {
                 link.revision = old
                     .checked_add(u32::from(changed.contains(&link.source)))
                     .ok_or(Error::Invalid)?;
+            }
+            if !doc.schemas.is_empty() {
+                let envs = std::iter::once("base")
+                    .chain(
+                        doc.schemas
+                            .keys()
+                            .map(String::as_str)
+                            .filter(|k| !matches!(*k, "repository" | "project")),
+                    )
+                    .chain(doc.links.values().map(|l| l.environment.as_str()))
+                    .chain(
+                        doc.entries
+                            .values()
+                            .flat_map(|e| e.environments.keys().map(String::as_str)),
+                    )
+                    .collect();
+                if let Some(mut issue) = doc.publication_error(envs) {
+                    issue["set"] = json!(id);
+                    return Ok(issue);
+                }
             }
             let reason = if id == &self.target {
                 source
@@ -514,6 +560,7 @@ mod tests {
             title: "set".into(),
             entries: BTreeMap::new(),
             links: BTreeMap::new(),
+            schemas: BTreeMap::new(),
             defaults: BTreeMap::new(),
         }
     }

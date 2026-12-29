@@ -6,6 +6,10 @@ entry SET REV config|secret base|ENV | override SET REV ENTRY base|ENV
 inherit SET REV ENTRY ENV | exclude SET REV ENTRY ENV
 rename SET REV ENTRY | delete-entry SET REV ENTRY
 view SET base|ENV [REV] [--reveal]
+schema-import SET REV repository|project|ENV FILE
+schema-remove SET REV repository|project|ENV
+schema-check SET ENV FILE (preview a repository schema)
+readiness SET ENV [REV]
 references SET ENV | ref-default SET REV ENV live|pinned
 include SET REV ENV SOURCE MODE [SECRET_IDS_OR_-] [--prefix]
 reference SET REV ENV SOURCE MODE config|secret ENTRY [--alias]
@@ -121,6 +125,8 @@ extension Configuration on Administration {
     });
 
     Future<dynamic> submit(String path, Json head, Json batch) async {
+      // Validation diagnostics must never be submitted as a change.
+      if (batch['status'] == 'blocked') return batch;
       try {
         return await api('PUT', path, batch);
       } on ApiError catch (e) {
@@ -167,6 +173,7 @@ extension Configuration on Administration {
         'peers': await peers(set),
         'change': change,
       });
+      if (batch['status'] == 'blocked') return batch;
       if (preview)
         return {
           'preview': true,
@@ -196,6 +203,37 @@ extension Configuration on Administration {
     });
 
     switch (words) {
+      case [final action, final set, final env, ...final args]
+          when (action == 'readiness' && args.length <= 1) ||
+              (action == 'schema-check' && args.length == 1):
+        if (env == 'base') throw const Rejected();
+        final previewSchema = action == 'schema-check';
+        final doc = await head(
+          set,
+          historical: previewSchema ? null : args.firstOrNull,
+        );
+        await environment(doc, env);
+        return local('readiness', {
+          'head': doc,
+          'environment': env,
+          if (previewSchema) 'candidate': await readSchema(File(args.single)),
+        });
+      case [final action, final set, final rev, final layer, ...final args]
+          when (action == 'schema-import' && args.length == 1) ||
+              (action == 'schema-remove' && args.isEmpty):
+        final doc = await head(set, expected: rev);
+        if (!['repository', 'project'].contains(layer)) {
+          if (layer == 'base') throw const Rejected();
+          await environment(doc, layer);
+        }
+        final batch = await local('schema', {
+          'head': doc,
+          'peers': await peers(set),
+          'layer': layer,
+          if (action == 'schema-import')
+            'contract': await readSchema(File(args.single)),
+        });
+        return submit('sets/$set', doc, batch);
       case ['policy', final env]:
         return api('GET', 'changes/policy/$env');
       case ['policy', final env, final mode, ...final options]:
@@ -444,6 +482,7 @@ extension Configuration on Administration {
           throw const Rejected();
         return {
           'release': id,
+          'readiness': sealed['packet']['context'][11],
           'receipt': sealed['receipt'],
           'revision': rev,
           'target': target,

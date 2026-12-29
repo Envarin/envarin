@@ -60,6 +60,10 @@ Use [encrypted references](protocol/references-v1.md) to include a shared set or
 
 Use [change control](protocol/change-control.md) to require encrypted commit messages or independent votes before publication. Environment rules also apply to changes propagated from shared sets. The connected CLI supports redacted review, explicit publication and rollback as a new revision. See `examples/lab/changes.md` in the matching server checkout.
 
+## Validate a deployment
+
+Use [typed schemas](protocol/schemas-v1.md) to preview repository requirements, add tighter administrative rules and check readiness before exporting or publishing. The owner device validates resolved values locally. Follow `examples/lab/schemas.md` in the matching server checkout.
+
 ## Deliver and verify a release
 
 Read the [delivery profile](protocol/deployment-v1.md) and follow `examples/lab/deployment.md` in the matching server checkout. The interactive CLI supports private local exports and file comparisons. A dedicated workload can retrieve a release, run a deployment job or compare its local environment and return encrypted evidence. Build the standalone workload CLI first.

@@ -9,6 +9,7 @@ import 'package:envarin_crypto/scenario.dart';
 
 import 'identity.dart';
 import 'exports.dart';
+import 'schema.dart';
 
 part 'admin.dart';
 part 'configuration.dart';

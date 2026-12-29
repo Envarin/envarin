@@ -3,6 +3,7 @@
 mod deployment;
 mod governance;
 mod references;
+mod schema;
 use super::{Holder, Record, VERSION as PROJECT};
 use crate::scenario::{PublicKeys, Signatures, check_both};
 use crate::{Error, Result, primitives::*};
@@ -109,11 +110,13 @@ struct Entry {
     base: Option<String>,
     environments: BTreeMap<String, Declaration>,
 }
-#[derive(Serialize, Deserialize)]
+#[derive(Deserialize)]
 struct Document {
+    #[serde(default)]
+    schemas: schema::Layers,
     title: String,
     // Previous clients must fail closed instead of silently omitting imports.
-    #[serde(rename = "local", alias = "entries")]
+    #[serde(rename = "local", alias = "entries", alias = "validated")]
     entries: BTreeMap<String, Entry>,
     #[serde(default)]
     links: BTreeMap<String, references::Link>,
@@ -150,6 +153,23 @@ enum Edit {
     Delete {
         entry: String,
     },
+}
+
+// Do not let older clients silently discard validation on an edit or release.
+impl Serialize for Document {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> std::result::Result<S::Ok, S::Error> {
+        use serde::ser::SerializeStruct;
+        let typed = !self.schemas.is_empty();
+        let mut doc = s.serialize_struct("Document", if typed { 5 } else { 4 })?;
+        doc.serialize_field("title", &self.title)?;
+        doc.serialize_field(if typed { "validated" } else { "local" }, &self.entries)?;
+        doc.serialize_field("links", &self.links)?;
+        doc.serialize_field("defaults", &self.defaults)?;
+        if typed {
+            doc.serialize_field("schemas", &self.schemas)?;
+        }
+        doc.end()
+    }
 }
 
 impl Document {
@@ -419,6 +439,17 @@ struct Replacement {
 #[derive(Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 enum Command {
+    Schema {
+        head: Head,
+        peers: Vec<Head>,
+        layer: String,
+        contract: Option<Value>,
+    },
+    Readiness {
+        candidate: Option<Value>,
+        head: Head,
+        environment: String,
+    },
     Governance {
         request: Box<governance::Request>,
     },
@@ -500,6 +531,38 @@ pub(super) fn execute(operation: &Value, h: &Holder, root: &PublicKeys) -> Resul
 impl Command {
     fn execute(self, h: &Holder, root: &PublicKeys) -> Result<Value> {
         match self {
+            Self::Schema {
+                head,
+                peers,
+                layer,
+                contract,
+            } => references::Graph::open(h, head, peers)?.schema(h, layer, contract),
+            Self::Readiness {
+                head,
+                environment,
+                candidate,
+            } => {
+                ensure(
+                    !environment.is_empty()
+                        && !matches!(environment.as_str(), "base" | "repository" | "project"),
+                )?;
+                let mut doc = head.open(h)?;
+                doc.validate()?;
+                let preview = candidate.is_some();
+                if let Some(contract) = candidate {
+                    doc.schemas.insert(
+                        "repository".into(),
+                        schema::Installed {
+                            revision: 0,
+                            contract,
+                        },
+                    );
+                }
+                let mut report = doc.readiness(&environment);
+                report["preview"] = json!(preview);
+                report["revision"] = json!(head.revision);
+                Ok(report)
+            }
             Self::Governance { request } => request.execute(h, root),
             Self::Restore {
                 head,
@@ -535,6 +598,7 @@ impl Command {
                 "edit",
                 &Document {
                     title,
+                    schemas: BTreeMap::new(),
                     defaults: BTreeMap::new(),
                     links: BTreeMap::new(),
                     entries: BTreeMap::new(),
@@ -569,7 +633,12 @@ impl Command {
                 access.validate(h, root, true)?;
                 let b = &access.record.binding;
                 ensure(head.project == b[0] && rights_valid(&rights))?;
-                let view = head.open(h)?.view(&b[1], Some(&rights));
+                let doc = head.open(h)?;
+                let view = if rights.split(',').any(|r| r == "export") {
+                    doc.ready_view(&b[1])?.0
+                } else {
+                    doc.view(&b[1], Some(&rights))
+                };
                 let context = vec![
                     head.project,
                     head.set,
@@ -693,6 +762,7 @@ mod tests {
         };
         Document {
             title: "owner only".into(),
+            schemas: BTreeMap::new(),
             defaults: BTreeMap::new(),
             links: BTreeMap::new(),
             entries: BTreeMap::from([

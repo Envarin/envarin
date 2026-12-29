@@ -13,9 +13,17 @@ pub(super) struct Release {
 impl Release {
     fn check(&self, h: &Holder, recipient: bool, receipt: &str) -> Result<()> {
         let c = &self.packet.context;
+        // Owners can verify historical reports predating readiness. Never
+        // authorize workload retrieval or a fresh report without the new fields.
+        let legacy = !recipient && c.len() == 10;
         ensure(
-            c.len() == 10
-                && c[4] == self.owner.pin()?
+            legacy
+                || (c.len() == 12
+                    && decode(&c[10])?.len() == 32
+                    && matches!(c[11].as_str(), "validated" | "unconfigured")),
+        )?;
+        ensure(
+            c[4] == self.owner.pin()?
                 && c[5] == self.workload.pin()?
                 && c[4] != c[5]
                 && c[if recipient { 5 } else { 4 }] == pin(h)?
@@ -27,11 +35,16 @@ impl Release {
 
 // BTreeMap fixes ordering. Suppressed and absent declarations are omitted,
 // while explicit empty strings remain present.
-fn resolve(head: &Head, h: &Holder, environment: &str) -> Result<BTreeMap<String, String>> {
+fn resolve(
+    head: &Head,
+    h: &Holder,
+    environment: &str,
+) -> Result<(BTreeMap<String, String>, String)> {
     ensure(!environment.is_empty() && environment != "base")?;
     let doc = head.open(h)?;
     doc.validate()?;
-    values(&doc.view(environment, Some("config.read,secret.read")))
+    let (view, status) = doc.ready_view(environment)?;
+    Ok((values(&view)?, status))
 }
 pub(super) fn values(view: &Value) -> Result<BTreeMap<String, String>> {
     let mut result = BTreeMap::new();
@@ -95,7 +108,7 @@ impl Deployment {
                 json!({"pin":pin(h)?,"contact":{"signing":h.0.public(),"encryption":h.1.public()}}),
             ),
             Self::Snapshot { head, environment } => {
-                Ok(json!({"values":resolve(&head,h,&environment)?}))
+                Ok(json!({"values":resolve(&head,h,&environment)?.0}))
             }
             Self::Publish {
                 head,
@@ -109,7 +122,7 @@ impl Deployment {
             } => {
                 let owner = pin(h)?;
                 ensure(expected == workload.pin()? && expected != owner)?;
-                let values = resolve(&head, h, &environment)?;
+                let (values, status) = resolve(&head, h, &environment)?;
                 // A checker must have at least one managed input to measure.
                 ensure(!values.is_empty())?;
                 let context = vec![
@@ -123,6 +136,8 @@ impl Deployment {
                     client,
                     subject,
                     id,
+                    head.packet.digest()?,
+                    status,
                 ];
                 let packet = Packet::seal(h, &workload.encryption, "release", context, &values)?;
                 Ok(json!({"packet":packet,"receipt":packet.digest()?}))
@@ -189,7 +204,7 @@ impl Deployment {
                     );
                 }
                 Ok(
-                    json!({"environment":scope[3],"target":scope[6],"revision":scope[2],"observations":observations}),
+                    json!({"environment":scope[3],"target":scope[6],"revision":scope[2],"readiness":scope.get(11).map(String::as_str).unwrap_or("unavailable"),"observations":observations}),
                 )
             }
         }
@@ -234,11 +249,35 @@ mod tests {
     fn reports_bind_release_workload_and_single_use_challenge() -> Result<()> {
         let owner = Holder(DualAuthor::new()?, Device::new()?);
         let machine = Holder(DualAuthor::new()?, Device::new()?);
-        let mut scope = vec![String::new(); 10];
+        let mut scope = vec![String::new(); 12];
         scope[1] = "set".into();
         scope[4] = pin(&owner)?;
         scope[5] = pin(&machine)?;
         scope[9] = "release".into();
+        let old = Release {
+            owner: contact(&owner),
+            workload: contact(&machine),
+            packet: Packet::seal(
+                &owner,
+                &machine.1.public(),
+                "release",
+                scope[..10].to_vec(),
+                &json!({"CONFIG":"test"}),
+            )?,
+        };
+        let legacy_receipt = old.packet.digest()?;
+        assert!(old.check(&machine, true, &legacy_receipt).is_err());
+        let evidence = Deployment::Evidence {
+            release: old,
+            receipt: legacy_receipt,
+            id: "release".into(),
+            set: "set".into(),
+            reports: vec![],
+        }
+        .execute(&owner)?;
+        assert_eq!(evidence["readiness"], "unavailable");
+        scope[10] = encode([0; 32]);
+        scope[11] = "validated".into();
         let packet = Packet::seal(
             &owner,
             &machine.1.public(),

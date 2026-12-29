@@ -27,8 +27,10 @@ The [Rust implementation](../crypto/core/src/scenario/project/configuration/depl
 
 | Purpose | Context | Encrypted content |
 |---|---|---|
-| `release` | Project ID, set ID, revision, environment ID, owner pin, workload pin, target UUID, Keycloak client ID, subject UUID, release UUID | Sorted effective name-to-value map sealed to the workload |
+| `release` | Project ID, set ID, revision, environment ID, owner pin, workload pin, target UUID, Keycloak client ID, subject UUID, release UUID, encrypted revision digest, readiness decision | Sorted effective name-to-value map sealed to the workload |
 | `report` | Release UUID, release receipt, instance UUID, mode, challenge UUID, Unix time in seconds | Single JSON digit 0 or 1 sealed to the owner |
+
+New releases require a signed [readiness decision](schemas-v1.md) of `validated` or `unconfigured` and the digest of the current encrypted revision packet. A holder can still verify reports for an older ten-field release. Its readiness is `unavailable`. Publish a fresh release before using the updated workload client.
 
 The release receipt is the config-v1 digest over the signed context and randomized envelope fields. It binds the exact ciphertext, scope and both keys. Deliver the ID and receipt independently from the authenticated owner to the workload. The workload checks this receipt, both pins, the release ID and both owner signatures. The owner verifies the original release against its own key, the saved receipt and the selected set and ID before validating each report with the designated workload keys.
 
