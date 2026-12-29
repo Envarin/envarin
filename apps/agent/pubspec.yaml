@@ -1,0 +1,10 @@
+name: envarin_agent
+description: Customer-operated Envarin validation and CI refresh agent.
+publish_to: none
+environment:
+  sdk: ^3.10.0
+dependencies:
+  envarin_crypto:
+    path: ../../packages/crypto
+  envarin_cli:
+    path: ../cli

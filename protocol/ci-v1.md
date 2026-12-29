@@ -55,11 +55,11 @@ Pass a lowercase 40- or 64-character commit identifier. Supply the device passwo
 
 | Exit | Result | Pipeline action |
 |---|---|---|
-| 0 | `ready` | Exact installed contract and a passing owner check. Require the same revision when deploying. |
+| 0 | `ready` | Exact installed contract and a passing owner or delegated Agent check. Require the same revision when deploying. |
 | 1 | Unavailable | Stop. Check file validity, credentials, pin, revision, network or grant. |
 | 2 | `pending` | Initial or compatible changed contract. Await owner publication. |
 | 3 | `incompatible` | Inspect the reported changes and coordinate a migration. |
-| 4 | `blocked` | The current contract matches but its effective configuration failed owner validation. |
+| 4 | `blocked` | The current contract matches but its effective configuration failed validation. |
 | 64 | Invalid invocation | Correct the command arguments. |
 
 A successful submission prints one JSON record with the status, compatibility, change categories, revision, build, submission UUID and receipt. Preserve this record for the owner. Never infer success from a receipt alone. Even a formatting-equivalent change that alters the parsed object, such as a reordered enum array, requires review. YAML comments and map order do not affect equality.
@@ -78,7 +78,9 @@ ci-apply SET REV SUBMISSION RECEIPT
 
 An incompatible update requires an explicit `--accept-breaking` on `ci-apply`. Changing the application ID or downgrading an existing secret is rejected by this import path even with the flag. Existing [approval requirements](change-control.md) and [strict environment policies](schemas-v1.md) apply to the entire set. A pending vote leaves the current revision unchanged.
 
-After a configuration or schema revision changes, run `ci-authorize` for the new revision and retry the build. The set, environment, client and owner pin can stay the same. A replacement authorization revokes the previous one for this service and environment. Grants expire after seven days in the lab. Use `ci-revoke SET GRANT` for immediate withdrawal. Revocation cannot erase a contract already read by a runner.
+For automatic renewal, [enroll a customer-operated Agent](agent-v1.md) in `refresh` mode. It checks each new revision and sends a fresh baseline to the same pinned runner. The runner also seals a candidate copy to the Agent for the owner's independent preview. Re-run `ci-review` after the next poll to see it. Use `agent-remove` to end delegation.
+
+For manual grants, after a configuration or schema revision changes, run `ci-authorize` for the new revision and retry the build. The set, environment, client and owner pin can stay the same. A replacement authorization revokes the previous one for this service and environment. Grants expire after seven days in the lab. Use `ci-revoke SET GRANT` for immediate withdrawal. Revocation cannot erase a contract already read by a runner.
 
 ## Wire profile and trust boundary
 

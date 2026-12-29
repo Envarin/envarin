@@ -451,6 +451,7 @@ impl Graph {
         let target = self.docs.get_mut(&self.target).ok_or(Error::Invalid)?;
         doc.defaults = std::mem::take(&mut target.defaults);
         doc.schemas = std::mem::take(&mut target.schemas);
+        doc.agents = std::mem::take(&mut target.agents);
         *target = doc;
         self.finish(h, "edit", "all")
     }
@@ -480,6 +481,23 @@ impl Graph {
         self.finish(h, "edit", if global { "all" } else { &layer })
     }
 
+    pub(super) fn bind(
+        mut self,
+        h: &Holder,
+        id: String,
+        binding: Option<agent::Binding>,
+    ) -> Result<Value> {
+        let doc = self.docs.get_mut(&self.target).ok_or(Error::Invalid)?;
+        let env = if let Some(b) = binding {
+            ensure(!doc.agents.values().any(|other| b.conflicts(other)))?;
+            let env = b.environment.clone();
+            ensure(doc.agents.insert(id, b).is_none())?;
+            env
+        } else {
+            doc.agents.remove(&id).ok_or(Error::Invalid)?.environment
+        };
+        self.finish(h, "edit", &env)
+    }
     fn finish(mut self, h: &Holder, source: &str, scope: &str) -> Result<Value> {
         let mut previous = BTreeMap::new();
         let mut changed = BTreeSet::from([self.target.clone()]);
@@ -494,6 +512,7 @@ impl Graph {
         }
         let mut updates = BTreeMap::new();
         let mut digests = BTreeMap::new();
+        let mut jobs = BTreeMap::new();
         for id in &changed {
             let doc = self.docs.get_mut(id).ok_or(Error::Invalid)?;
             for link in doc.links.values_mut().filter(|r| r.revision == 0) {
@@ -530,6 +549,7 @@ impl Graph {
             let packet = self.heads[id].next(h, doc, reason)?;
             let signed: Packet =
                 serde_json::from_value(packet.clone()).map_err(|_| Error::Invalid)?;
+            doc.jobs(h, &signed, &mut jobs, &mut digests)?;
             digests.insert(id.clone(), signed.digest()?);
             updates.insert(id.clone(), packet);
         }
@@ -544,9 +564,11 @@ impl Graph {
             &digests,
         );
         let signature = h.0.sign(&manifest)?;
-        Ok(
-            json!({"previous":previous,"updates":updates,"signature":signature,"scope":scope,"digest":fingerprint(&manifest)?}),
-        )
+        let mut batch = json!({"previous":previous,"updates":updates,"signature":signature,"scope":scope,"digest":fingerprint(&manifest)?});
+        if !jobs.is_empty() {
+            batch["agents"] = json!(jobs);
+        }
+        Ok(batch)
     }
 }
 
@@ -560,6 +582,7 @@ mod tests {
             title: "set".into(),
             entries: BTreeMap::new(),
             links: BTreeMap::new(),
+            agents: BTreeMap::new(),
             schemas: BTreeMap::new(),
             defaults: BTreeMap::new(),
         }

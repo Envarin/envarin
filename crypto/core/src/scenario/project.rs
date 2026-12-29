@@ -7,7 +7,7 @@ pub use configuration::schema_diff;
 const VERSION: &str = "envarin.poc/project-v1";
 type Scope = [String; 3];
 
-#[derive(Deserialize)]
+#[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Contact {
     signing: PublicKeys,

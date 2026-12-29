@@ -361,56 +361,11 @@ impl Document {
     // Always check the full effective owner view. Project to a recipient only
     // afterwards. Exclusions, unset secrets and explicit empty values win over defaults.
     fn assess(&self, env: &str) -> (Value, Vec<Value>) {
-        let policy = match Policy::compile(&self.schemas, env) {
-            Ok(p) => p,
-            Err(e) => return (blocked(e), vec![]),
-        };
         let view = self.view(env, None);
         let Some(rows) = view["entries"].as_array() else {
             return (blocked(issue("deployment", 0, "invalid-view")), vec![]);
         };
-        let mut defaults = Vec::new();
-        let mut issues = Vec::new();
-        for (index, (name, rule)) in policy.rules.iter().enumerate() {
-            let row = rows.iter().find(|r| r["name"] == *name);
-            let failure = match row {
-                Some(r) if rule.secret && r["kind"] != "secret" => Some("secret"),
-                Some(r) if r["value"].is_string() => {
-                    r["value"].as_str().and_then(|v| rule.validate(v).err())
-                }
-                None if rule.default.is_some() => {
-                    defaults.push(json!({"name":name,"kind":"config","value":rule.default,"origin":"default"}));
-                    None
-                }
-                _ if rule.required => Some("required"),
-                _ => None,
-            };
-            if let Some(code) = failure {
-                issues.push(issue(rule.sources[code], index + 1, code));
-            }
-        }
-        let configured = !policy.versions.is_empty();
-        let empty = defaults.is_empty() && !rows.iter().any(|r| r["value"].is_string());
-        if empty {
-            issues.push(issue("deployment", 0, "empty"))
-        }
-        if rows
-            .iter()
-            .any(|r| r["value"].as_str().is_some_and(|s| s.contains('\0')))
-        {
-            issues.push(issue("deployment", 0, "invalid-value"))
-        }
-        let status = if !issues.is_empty() {
-            "blocked"
-        } else if configured {
-            "validated"
-        } else {
-            "unconfigured"
-        };
-        (
-            json!({"ready":issues.is_empty(),"status":status,"layers":policy.versions,"strict":policy.strict,"issues":issues}),
-            defaults,
-        )
+        assess_rows(&self.schemas, env, rows)
     }
 
     pub(super) fn ready_view(&self, env: &str) -> Result<(Value, String)> {
@@ -449,6 +404,57 @@ impl Document {
         }
         None
     }
+}
+
+pub(super) fn assess_rows(layers: &Layers, env: &str, rows: &[Value]) -> (Value, Vec<Value>) {
+    let policy = match Policy::compile(layers, env) {
+        Ok(p) => p,
+        Err(e) => return (blocked(e), vec![]),
+    };
+    let mut defaults = Vec::new();
+    let mut issues = Vec::new();
+    for (index, (name, rule)) in policy.rules.iter().enumerate() {
+        let row = rows.iter().find(|r| r["name"] == *name);
+        let failure = match row {
+            Some(r) if rule.secret && r["kind"] != "secret" => Some("secret"),
+            Some(r) if r["value"].is_string() => {
+                r["value"].as_str().and_then(|v| rule.validate(v).err())
+            }
+            None if rule.default.is_some() => {
+                defaults.push(
+                    json!({"name":name,"kind":"config","value":rule.default,"origin":"default"}),
+                );
+                None
+            }
+            _ if rule.required => Some("required"),
+            _ => None,
+        };
+        if let Some(code) = failure {
+            issues.push(issue(rule.sources[code], index + 1, code));
+        }
+    }
+    let configured = !policy.versions.is_empty();
+    let empty = defaults.is_empty() && !rows.iter().any(|r| r["value"].is_string());
+    if empty {
+        issues.push(issue("deployment", 0, "empty"))
+    }
+    if rows
+        .iter()
+        .any(|r| r["value"].as_str().is_some_and(|s| s.contains('\0')))
+    {
+        issues.push(issue("deployment", 0, "invalid-value"))
+    }
+    let status = if !issues.is_empty() {
+        "blocked"
+    } else if configured {
+        "validated"
+    } else {
+        "unconfigured"
+    };
+    (
+        json!({"ready":issues.is_empty(),"status":status,"layers":policy.versions,"strict":policy.strict,"issues":issues}),
+        defaults,
+    )
 }
 
 /// Credential-free CI comparison. Use the same parser and rule compiler as a signed submission.
@@ -606,6 +612,7 @@ mod tests {
             entries: BTreeMap::new(),
             links: BTreeMap::new(),
             defaults: BTreeMap::new(),
+            agents: BTreeMap::new(),
             schemas: BTreeMap::new(),
         };
         install(&mut d, "repository", rule);

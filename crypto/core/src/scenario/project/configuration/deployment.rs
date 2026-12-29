@@ -67,6 +67,8 @@ pub(super) enum Deployment {
         environment: String,
     },
     Publish {
+        #[serde(default)]
+        reports: BTreeMap<String, Packet>,
         head: Head,
         environment: String,
         target: String,
@@ -111,6 +113,7 @@ impl Deployment {
                 Ok(json!({"values":resolve(&head,h,&environment)?.0}))
             }
             Self::Publish {
+                reports,
                 head,
                 environment,
                 target,
@@ -122,6 +125,9 @@ impl Deployment {
             } => {
                 let owner = pin(h)?;
                 ensure(expected == workload.pin()? && expected != owner)?;
+                let doc = head.open(h)?;
+                let evidence = doc.evidence(h, &head, &environment, &reports)?;
+                ensure(evidence["required"] == false || evidence["ready"] == true)?;
                 let (values, status) = resolve(&head, h, &environment)?;
                 // A checker must have at least one managed input to measure.
                 ensure(!values.is_empty())?;

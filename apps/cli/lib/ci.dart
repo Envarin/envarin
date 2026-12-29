@@ -106,7 +106,9 @@ Exit 0 ready, 2 pending owner action, 3 incompatible, 4 blocked, 1 unavailable.'
       final response = await session.request(
         'POST',
         path,
-        data: sealed['packet'],
+        data: sealed.containsKey('candidate')
+            ? {'packet': sealed['packet'], 'candidate': sealed['candidate']}
+            : sealed['packet'],
       );
       if (response['submission'] != id ||
           response['receipt'] != sealed['receipt'])

@@ -1,0 +1,587 @@
+//! A holder delegates one environment projection. The Agent never receives
+//! an owner credential, another environment's inputs or a signing mandate for edits.
+use super::super::Contact;
+use super::*;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+const DAY: u64 = 86400;
+fn now() -> Result<u64> {
+    Ok(SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_err(|_| Error::Invalid)?
+        .as_secs())
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Principal {
+    client: String,
+    subject: String,
+    key: Contact,
+    expected: String,
+}
+impl Principal {
+    fn check(&self, h: &Holder) -> Result<()> {
+        ensure(self.key.pin()? == self.expected && self.expected != pin(h)?)
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Binding {
+    pub environment: String,
+    instance: Principal,
+    pipeline: Option<Principal>,
+    expires: u64,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Projection {
+    layers: schema::Layers,
+    rows: Vec<Value>,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Job {
+    owner: Contact,
+    agent: Contact,
+    machine: Option<Contact>,
+    packet: Packet,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Authority {
+    agent: Contact,
+    packet: Packet,
+}
+
+impl Authority {
+    pub(super) fn candidate(
+        &self,
+        h: &Holder,
+        submission: &Packet,
+        contract: &Value,
+    ) -> Result<Packet> {
+        let c = &submission.context;
+        Packet::seal(
+            h,
+            &self.agent.encryption,
+            "agent-candidate",
+            vec![c[1].clone(), c[2].clone(), submission.digest()?],
+            contract,
+        )
+    }
+
+    pub(super) fn preview(
+        &self,
+        h: &Holder,
+        packet: &Packet,
+        receipt: &str,
+        contract: &Value,
+    ) -> Result<Value> {
+        packet.check(&self.agent.signing, "agent-preview")?;
+        let c = &packet.context;
+        ensure(c.len() == 3 && c[0] == self.packet.digest()? && c[1] == receipt)?;
+        let payload: Value = packet.open(h, "agent-preview")?;
+        // Never publish a stable digest of the proposed contract. The two
+        // independently encrypted copies must match before showing an assessment.
+        ensure(payload["contract"] == fingerprint(contract)?)?;
+        Ok(payload["assessment"].clone())
+    }
+
+    pub(super) fn check(&self, owner: &Contact, grant: &Packet) -> Result<()> {
+        let time = now()?;
+        let c = &self.packet.context;
+        let g = &grant.context;
+        ensure(
+            c.len() == 15
+                && g.len() == 10
+                && c[..8] == g[..8]
+                && c[9] == g[9]
+                && c[10] == self.agent.pin()?
+                && c[13] == "refresh"
+                && c[14].parse::<u64>().is_ok_and(|t| t > time),
+        )?;
+        self.packet.check(&owner.signing, "agent-input")?;
+        grant.check(&self.agent.signing, "ci-grant")
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
+pub(super) enum Request {
+    Enroll {
+        head: Box<Head>,
+        peers: Vec<Head>,
+        environment: String,
+        id: String,
+        instance: Principal,
+        pipeline: Option<Principal>,
+    },
+    Remove {
+        head: Head,
+        peers: Vec<Head>,
+        id: String,
+    },
+    List {
+        head: Head,
+    },
+    Inspect {
+        head: Head,
+        environment: String,
+        reports: BTreeMap<String, Packet>,
+    },
+    Run {
+        job: Box<Job>,
+        expected: String,
+        client: String,
+        set: String,
+        environment: String,
+        id: String,
+        mode: String,
+        grant: String,
+        previous: Option<Packet>,
+        candidate: Option<Box<Packet>>,
+    },
+}
+
+impl Request {
+    pub(super) fn execute(self, h: &Holder) -> Result<Value> {
+        match self {
+            Self::Enroll {
+                head,
+                peers,
+                environment,
+                id,
+                instance,
+                pipeline,
+            } => {
+                instance.check(h)?;
+                if let Some(ci) = &pipeline {
+                    ci.check(h)?;
+                    ensure(
+                        ci.expected != instance.expected
+                            && ci.subject != instance.subject
+                            && ci.client != instance.client,
+                    )?;
+                }
+                let binding = Binding {
+                    environment,
+                    instance,
+                    pipeline,
+                    expires: now()? + 30 * DAY,
+                };
+                references::Graph::open(h, *head, peers)?.bind(h, id, Some(binding))
+            }
+            Self::Remove { head, peers, id } => {
+                references::Graph::open(h, head, peers)?.bind(h, id, None)
+            }
+            Self::List { head } => {
+                let doc = head.open(h)?;
+                Ok(
+                    json!({"revision":head.revision,"owner":pin(h)?,"agents":doc.agents.iter().map(|(id,b)|json!({
+                    "id":id,"environment":b.environment,"client":b.instance.client,"mode":b.mode(),"expires":b.expires,
+                    "pipeline":b.pipeline.as_ref().map(|p|&p.client),
+                })).collect::<Vec<_>>()}),
+                )
+            }
+            Self::Inspect {
+                head,
+                environment,
+                reports,
+            } => {
+                let doc = head.open(h)?;
+                doc.evidence(h, &head, &environment, &reports)
+            }
+            Self::Run {
+                job,
+                expected,
+                client,
+                set,
+                environment,
+                id,
+                mode,
+                grant,
+                previous,
+                candidate,
+            } => {
+                let c = &job.packet.context;
+                let time = now()?;
+                ensure(
+                    c.len() == 15
+                        && c[1] == set
+                        && c[3] == environment
+                        && c[4] == expected
+                        && expected == job.owner.pin()?
+                        && c[8] == id
+                        && c[10] == pin(h)?
+                        && c[10] == job.agent.pin()?
+                        && c[11] == client
+                        && c[13] == mode
+                        && matches!(mode.as_str(), "validate" | "refresh")
+                        && c[14]
+                            .parse::<u64>()
+                            .is_ok_and(|t| t > time && t <= time + 31 * DAY),
+                )?;
+                job.packet.check(&job.owner.signing, "agent-input")?;
+                let digest = job.packet.digest()?;
+                let data: Projection = job.packet.open(h, "agent-input")?;
+                let assessment = schema::assess_rows(&data.layers, &environment, &data.rows).0;
+                let status = assessment["status"].as_str().ok_or(Error::Invalid)?;
+                if let Some(prior) = previous {
+                    prior.check(&h.0.public(), "agent-result")?;
+                    let p = &prior.context;
+                    ensure(p.len() == 5 && p[0] == id && p[1] == c[9] && p[2] == digest)?;
+                    let issued = p[4].parse::<u64>().map_err(|_| Error::Invalid)?;
+                    ensure(issued <= time + 60)?;
+                    if issued + 6 * DAY > time {
+                        let mut outcome = json!({"status":status,"revision":c[2],"current":true});
+                        if let Some(candidate) = candidate {
+                            let machine = job.machine.as_ref().ok_or(Error::Invalid)?;
+                            ensure(mode == "refresh" && machine.pin()? == c[5])?;
+                            candidate.check(&machine.signing, "agent-candidate")?;
+                            let cc = &candidate.context;
+                            ensure(cc.len() == 3 && cc[0] == p[3])?;
+                            // A malformed build must not clog the queue or expose
+                            // the outcome to the runner through an error response.
+                            let payload = data
+                                .preview(h, &candidate, &environment)
+                                .unwrap_or_else(|_| json!({"assessment":{"status":"invalid"}}));
+                            let preview = Packet::seal(
+                                h,
+                                &job.owner.encryption,
+                                "agent-preview",
+                                vec![digest, cc[2].clone(), candidate.digest()?],
+                                &payload,
+                            )?;
+                            outcome["preview_receipt"] = json!(preview.digest()?);
+                            outcome["preview"] = json!(preview);
+                        }
+                        return Ok(outcome);
+                    }
+                }
+                let renewal = if mode == "refresh" {
+                    let machine = job.machine.ok_or(Error::Invalid)?;
+                    ensure(machine.pin()? == c[5] && c[5] != c[10] && c[5] != c[4])?;
+                    let mut scope = c[..10].to_vec();
+                    scope[8] = grant;
+                    Some(ci::baseline(
+                        h,
+                        &machine,
+                        scope,
+                        &data.layers,
+                        status == "validated",
+                    )?)
+                } else {
+                    ensure(job.machine.is_none())?;
+                    None
+                };
+                let receipt = match &renewal {
+                    Some(g) => g.digest()?,
+                    None => "-".into(),
+                };
+                let scope = vec![id, c[9].clone(), digest, receipt, time.to_string()];
+                let result =
+                    Packet::seal(h, &job.owner.encryption, "agent-result", scope, &assessment)?;
+                Ok(
+                    json!({"status":status,"revision":c[2],"current":false,"receipt":result.digest()?,
+                    "response":{"result":result,"grant":renewal}}),
+                )
+            }
+        }
+    }
+}
+
+impl Projection {
+    fn preview(mut self, h: &Holder, candidate: &Packet, env: &str) -> Result<Value> {
+        let contract: Value = candidate.open(h, "agent-candidate")?;
+        let digest = fingerprint(&contract)?;
+        schema::compare(
+            self.layers.get("repository").map(|layer| &layer.contract),
+            &contract,
+        )?;
+        self.layers.insert(
+            "repository".into(),
+            schema::Installed {
+                revision: 0,
+                contract,
+            },
+        );
+        let (assessment, _) = schema::assess_rows(&self.layers, env, &self.rows);
+        Ok(json!({"contract":digest,"assessment":assessment}))
+    }
+}
+
+impl Binding {
+    fn mode(&self) -> &'static str {
+        if self.pipeline.is_some() {
+            "refresh"
+        } else {
+            "validate"
+        }
+    }
+    pub(super) fn conflicts(&self, other: &Self) -> bool {
+        self.environment == other.environment
+            && (self.instance.expected == other.instance.expected
+                || self.instance.subject == other.instance.subject
+                || self
+                    .pipeline
+                    .as_ref()
+                    .zip(other.pipeline.as_ref())
+                    .is_some_and(|(a, b)| a.client == b.client && a.subject == b.subject))
+    }
+}
+impl Document {
+    pub(super) fn jobs(
+        &self,
+        h: &Holder,
+        next: &Packet,
+        jobs: &mut BTreeMap<String, Value>,
+        digests: &mut BTreeMap<String, String>,
+    ) -> Result<()> {
+        for (id, b) in &self.agents {
+            if b.expires <= now()? {
+                continue;
+            }
+            let env = &b.environment;
+            let c = &next.context;
+            let (machine, client, subject) = match &b.pipeline {
+                Some(ci) => (ci.expected.clone(), ci.client.clone(), ci.subject.clone()),
+                None => ("-".into(), "-".into(), "-".into()),
+            };
+            let scope = vec![
+                c[0].clone(),
+                c[1].clone(),
+                c[2].clone(),
+                env.clone(),
+                pin(h)?,
+                machine,
+                client,
+                subject,
+                id.clone(),
+                next.digest()?,
+                b.instance.expected.clone(),
+                b.instance.client.clone(),
+                b.instance.subject.clone(),
+                b.mode().into(),
+                b.expires.to_string(),
+            ];
+            let layers: BTreeMap<_, _> = self
+                .schemas
+                .iter()
+                .filter(|(k, _)| matches!(k.as_str(), "repository" | "project") || *k == env)
+                .collect();
+            let view = self.view(env, None);
+            let mut rows = Vec::new();
+            for row in view["entries"].as_array().ok_or(Error::Invalid)? {
+                // Preserve absence for defaults without disclosing unrelated declarations.
+                let name = row["name"].as_str().ok_or(Error::Invalid)?;
+                if row["value"].is_string()
+                    || layers
+                        .values()
+                        .any(|l| l.contract["variables"].get(name).is_some())
+                {
+                    rows.push(json!({"name":name,"kind":row["kind"],"value":row["value"]}));
+                }
+            }
+            let packet = Packet::seal(
+                h,
+                &b.instance.key.encryption,
+                "agent-input",
+                scope,
+                &json!({"layers":layers,"rows":rows}),
+            )?;
+            digests.insert(format!("agent/{id}"), packet.digest()?);
+            ensure(jobs.insert(id.clone(),json!({"packet":packet,"agent":b.instance.key,"machine":b.pipeline.as_ref().map(|p|&p.key)})).is_none())?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn evidence(
+        &self,
+        h: &Holder,
+        head: &Head,
+        env: &str,
+        reports: &BTreeMap<String, Packet>,
+    ) -> Result<Value> {
+        let mut ready = true;
+        let mut results = BTreeMap::new();
+        for (id, b) in &self.agents {
+            if b.environment != env {
+                continue;
+            }
+            let time = now()?;
+            let Some(result) = reports.get(id) else {
+                ready = false;
+                results.insert(id, json!({"status":"unavailable"}));
+                continue;
+            };
+            let c = &result.context;
+            ensure(c.len() == 5 && c[0] == *id && c[1] == head.packet.digest()?)?;
+            result.check(&b.instance.key.signing, "agent-result")?;
+            let issued = c[4].parse::<u64>().map_err(|_| Error::Invalid)?;
+            ensure(issued <= time + 60)?;
+            if b.expires <= time || issued + 7 * DAY <= time {
+                ready = false;
+                results.insert(id, json!({"status":"stale"}));
+                continue;
+            }
+            let assessment: Value = result.open(h, "agent-result")?;
+            ready &= assessment["status"] == "validated" && assessment["ready"] == true;
+            results.insert(id, assessment);
+        }
+        Ok(
+            json!({"revision":head.revision,"ready":ready && !results.is_empty(),"required":!results.is_empty(),"agents":results}),
+        )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::scenario::DualAuthor;
+
+    fn contact(h: &Holder) -> Contact {
+        Contact {
+            signing: h.0.public(),
+            encryption: h.1.public(),
+        }
+    }
+
+    #[test]
+    fn preview_must_match_owner_copy_and_submission() -> Result<()> {
+        let owner = Holder(DualAuthor::new()?, Device::new()?);
+        let agent = Holder(DualAuthor::new()?, Device::new()?);
+        let assignment = Authority {
+            agent: contact(&agent),
+            packet: Packet::seal(&owner, &agent.1.public(), "agent-input", vec![], &())?,
+        };
+        let contract = json!({"variables":{"TOKEN":{"minLength":20}}});
+        let preview = Packet::seal(
+            &agent,
+            &owner.1.public(),
+            "agent-preview",
+            vec![
+                assignment.packet.digest()?,
+                "submission".into(),
+                "candidate".into(),
+            ],
+            &json!({"contract":fingerprint(&contract)?,"assessment":{"ready":false}}),
+        )?;
+        let verify = |receipt, body| assignment.preview(&owner, &preview, receipt, body);
+        assert_eq!(verify("submission", &contract)?["ready"], false);
+        assert!(verify("other", &contract).is_err());
+        assert!(
+            verify(
+                "submission",
+                &json!({"variables":{"TOKEN":{"minLength":1}}})
+            )
+            .is_err()
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn delegated_inputs_are_scoped_and_renewals_follow_signed_time() -> Result<()> {
+        let owner = Holder(DualAuthor::new()?, Device::new()?);
+        let agent = Holder(DualAuthor::new()?, Device::new()?);
+        let ci = Holder(DualAuthor::new()?, Device::new()?);
+        let principal = |h: &Holder, name: &str| -> Result<Principal> {
+            Ok(Principal {
+                client: name.into(),
+                subject: name.into(),
+                key: contact(h),
+                expected: pin(h)?,
+            })
+        };
+        let mut doc: Document = serde_json::from_value(json!({
+            "title":"private title",
+            "local":{
+                "first":{"name":"VISIBLE","kind":"secret","base":"private base","environments":{
+                    "prod":{"override":"scoped"},"other":{"override":"private override"}}},
+                "second":{"name":"HIDDEN","kind":"secret","base":"private secret","environments":{}}
+            },
+            "schemas":{
+                "repository":{"revision":1,"contract":{"schemaVersion":1,"application":"app",
+                    "variables":{"VISIBLE":{"type":"string","secret":true,"required":true}}}},
+                "other":{"revision":1,"contract":{"variables":{"HIDDEN":{}}}}
+            }
+        }))
+        .unwrap();
+        doc.agents.insert(
+            "binding".into(),
+            Binding {
+                environment: "prod".into(),
+                instance: principal(&agent, "agent")?,
+                pipeline: Some(principal(&ci, "ci")?),
+                expires: now()? + DAY,
+            },
+        );
+        let head = Head {
+            project: "project".into(),
+            set: "set".into(),
+            revision: 1,
+            packet: serde_json::from_value(revision(
+                &owner, "project", "set", 1, "-", "edit", &doc,
+            )?)
+            .unwrap(),
+        };
+        let mut jobs = BTreeMap::new();
+        doc.jobs(&owner, &head.packet, &mut jobs, &mut BTreeMap::new())?;
+        let input: Packet = serde_json::from_value(jobs["binding"]["packet"].clone()).unwrap();
+        let data: Value = input.open(&agent, "agent-input")?;
+        assert_eq!(
+            data,
+            json!({"layers":{"repository":doc.schemas["repository"]},
+            "rows":[{"name":"VISIBLE","kind":"secret","value":"scoped"}]})
+        );
+        assert!(input.open::<Value>(&ci, "agent-input").is_err());
+        let prior = |age: u64, digest: String| {
+            Packet::seal(
+                &agent,
+                &owner.1.public(),
+                "agent-result",
+                vec![
+                    "binding".into(),
+                    head.packet.digest()?,
+                    digest,
+                    "grant".into(),
+                    (now()? - age).to_string(),
+                ],
+                &json!({"status":"validated","ready":true}),
+            )
+        };
+        let run = |previous| {
+            Request::Run {
+                job: Box::new(Job {
+                    owner: contact(&owner),
+                    agent: contact(&agent),
+                    machine: Some(contact(&ci)),
+                    packet: input.clone(),
+                }),
+                expected: pin(&owner)?,
+                client: "agent".into(),
+                set: "set".into(),
+                environment: "prod".into(),
+                id: "binding".into(),
+                mode: "refresh".into(),
+                grant: "new".into(),
+                previous: Some(previous),
+                candidate: None,
+            }
+            .execute(&agent)
+        };
+        assert!(run(prior(0, "other".into())?).is_err());
+        assert_eq!(run(prior(5 * DAY, input.digest()?)?)?["current"], true);
+        let renewed = run(prior(6 * DAY, input.digest()?)?)?;
+        assert_eq!(renewed["current"], false);
+        assert_eq!(renewed["response"]["grant"]["context"][8], "new");
+        let expired = BTreeMap::from([("binding".into(), prior(7 * DAY, input.digest()?)?)]);
+        assert_eq!(
+            doc.evidence(&owner, &head, "prod", &expired)?["ready"],
+            false
+        );
+        Ok(())
+    }
+}

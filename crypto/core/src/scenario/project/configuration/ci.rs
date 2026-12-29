@@ -1,5 +1,5 @@
 //! CI receives an encrypted repository contract and a single readiness bit.
-//! Only the holder can open an incoming build or propose it as a governed edit.
+//! A delegated Agent can preview a build. Only the holder can propose a governed edit.
 use super::super::Contact;
 use super::*;
 
@@ -13,6 +13,7 @@ struct Baseline {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Grant {
+    authority: Option<agent::Authority>,
     owner: Contact,
     machine: Contact,
     packet: Packet,
@@ -27,7 +28,11 @@ impl Grant {
                 && c[4] != c[5]
                 && decode(&c[9])?.len() == 32,
         )?;
-        self.packet.check(&self.owner.signing, "ci-grant")
+        if let Some(authority) = &self.authority {
+            authority.check(&self.owner, &self.packet)
+        } else {
+            self.packet.check(&self.owner.signing, "ci-grant")
+        }
     }
 }
 
@@ -57,7 +62,8 @@ pub(super) enum Request {
         head: Head,
         peers: Vec<Head>,
         grant: Grant,
-        packet: Packet,
+        packet: Box<Packet>,
+        preview: Option<Box<Packet>>,
         id: String,
         receipt: String,
         apply: bool,
@@ -81,13 +87,7 @@ impl Request {
                 ensure(machine.pin()? == expected && owner != expected && environment != "base")?;
                 let doc = head.open(h)?;
                 doc.validate()?;
-                let baseline = Baseline {
-                    ready: doc.readiness(&environment)["status"] == "validated",
-                    repository: doc
-                        .schemas
-                        .get("repository")
-                        .map(|layer| layer.contract.clone()),
-                };
+                let ready = doc.readiness(&environment)["status"] == "validated";
                 let context = vec![
                     head.project,
                     head.set,
@@ -100,7 +100,7 @@ impl Request {
                     id,
                     head.packet.digest()?,
                 ];
-                let packet = Packet::seal(h, &machine.encryption, "ci-grant", context, &baseline)?;
+                let packet = baseline(h, &machine, context, &doc.schemas, ready)?;
                 Ok(json!({"packet":packet,"receipt":packet.digest()?,"owner":owner}))
             }
             Self::Submit {
@@ -140,13 +140,19 @@ impl Request {
                 )?;
                 report["status"] = json!(status);
                 report["revision"] = json!(c[2]);
-                Ok(json!({"packet":packet,"receipt":packet.digest()?,"report":report}))
+                let mut result =
+                    json!({"packet":packet,"receipt":packet.digest()?,"report":report});
+                if let Some(authority) = grant.authority {
+                    result["candidate"] = json!(authority.candidate(h, &packet, &contract)?);
+                }
+                Ok(result)
             }
             Self::Review {
                 head,
                 peers,
                 grant,
                 packet,
+                preview,
                 id,
                 receipt,
                 apply,
@@ -176,6 +182,10 @@ impl Request {
                     doc.schemas.get("repository").map(|l| &l.contract),
                     &contract,
                 )?;
+                if let Some(packet) = preview {
+                    let authority = grant.authority.as_ref().ok_or(Error::Invalid)?;
+                    report["independent"] = authority.preview(h, &packet, &receipt, &contract)?;
+                }
                 if apply {
                     ensure(
                         report["compatibility"] != "identical"
@@ -207,4 +217,18 @@ impl Request {
             }
         }
     }
+}
+
+pub(super) fn baseline(
+    h: &Holder,
+    machine: &Contact,
+    context: Vec<String>,
+    layers: &schema::Layers,
+    ready: bool,
+) -> Result<Packet> {
+    let baseline = Baseline {
+        repository: layers.get("repository").map(|layer| layer.contract.clone()),
+        ready,
+    };
+    Packet::seal(h, &machine.encryption, "ci-grant", context, &baseline)
 }

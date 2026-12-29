@@ -10,6 +10,8 @@ schema-import SET REV repository|project|ENV FILE
 schema-remove SET REV repository|project|ENV
 schema-check SET ENV FILE (preview a repository schema)
 readiness SET ENV [REV]
+agent-add SET REV ENV CLIENT SUBJECT AGENT_PIN PUBLIC_FILE [CI_CLIENT CI_SUBJECT CI_PIN CI_PUBLIC_FILE]
+agents SET | agent-status SET ENV | agent-remove SET REV BINDING
 ci-authorize SET REV ENV CLIENT SUBJECT MACHINE_PIN PUBLIC_FILE
 ci-grants SET | ci-revoke SET GRANT | ci-submissions SET
 ci-review SET SUBMISSION RECEIPT
@@ -41,7 +43,9 @@ releases SET | withdraw SET RELEASE | reports SET RELEASE RECEIPT
 Use the UUID of an environment or the literal base. Refresh shares after each edit.
 ''';
 
-String _identifier() {
+String _identifier() => newIdentifier();
+
+String newIdentifier() {
   final rng = Random.secure();
   final bytes = List.generate(16, (_) => rng.nextInt(256));
   bytes[6] = bytes[6] & 15 | 64;
@@ -210,7 +214,64 @@ extension Configuration on Administration {
       'request': {'action': action, ...request},
     });
 
+    Future<Json> agent(String action, Json request) => local('agent', {
+      'request': {'action': action, ...request},
+    });
+    Future<Json> principal(List<String> args) async {
+      final [client, subject, pin, file] = args;
+      final key = File(file);
+      if (await key.length() > 8192) throw const Rejected();
+      return {
+        'client': client,
+        'subject': subject,
+        'expected': pin,
+        'key': jsonDecode(await key.readAsString()),
+      };
+    }
+
+    Future<dynamic> reports(String set, String env) =>
+        api('GET', 'agents/sets/$set/environments/$env');
     switch (words) {
+      case ['agent-add', final set, final rev, final env, ...final args]
+          when args.length == 4 || args.length == 8:
+        if (env == 'base') throw const Rejected();
+        final doc = await head(set, expected: rev);
+        await environment(doc, env);
+        stderr.writeln(
+          'This Agent can decrypt effective names, values, secrets and applicable rules for this environment for up to 30 days.',
+        );
+        final id = _identifier();
+        final batch = await agent('enroll', {
+          'head': doc,
+          'peers': await peers(set),
+          'environment': env,
+          'id': id,
+          'instance': await principal(args.sublist(0, 4)),
+          if (args.length == 8) 'pipeline': await principal(args.sublist(4)),
+        });
+        final response = await submit('sets/$set', doc, batch) as Json;
+        return response['status'] == 'blocked'
+            ? response
+            : {...response, 'binding': id, 'owner': _fingerprint};
+      case ['agents', final set]:
+        return agent('list', {'head': await head(set)});
+      case ['agent-status', final set, final env]:
+        final doc = await head(set);
+        await environment(doc, env);
+        return agent('inspect', {
+          'head': doc,
+          'environment': env,
+          'reports': await reports(set, env),
+        });
+      case ['agent-remove', final set, final rev, final id]:
+        final doc = await head(set, expected: rev);
+        final batch = await agent('remove', {
+          'head': doc,
+          'peers': await peers(set),
+          'id': id,
+        });
+        return submit('sets/$set', doc, batch);
+
       case [
         'ci-authorize',
         final set,
@@ -267,6 +328,7 @@ extension Configuration on Administration {
           'peers': apply ? await peers(set) : [],
           'grant': record['grant'],
           'packet': record['packet'],
+          'preview': record['preview'],
           'id': id,
           'receipt': args[apply ? 2 : 1],
           'apply': apply,
@@ -535,6 +597,7 @@ extension Configuration on Administration {
         final key = jsonDecode(await publicFile.readAsString()) as Json;
         final id = _identifier();
         final sealed = await deploy('publish', {
+          'reports': await reports(set, env),
           'head': doc,
           'environment': env,
           'target': target,

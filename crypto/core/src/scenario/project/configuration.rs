@@ -1,5 +1,6 @@
 //! Owner revisions and least-privilege recipient views are independently
 //! encrypted. A replacement proposal only contains a newly supplied value.
+mod agent;
 mod ci;
 mod deployment;
 mod governance;
@@ -115,10 +116,17 @@ struct Entry {
 #[derive(Deserialize)]
 struct Document {
     #[serde(default)]
+    agents: BTreeMap<String, agent::Binding>,
+    #[serde(default)]
     schemas: schema::Layers,
     title: String,
     // Previous clients must fail closed instead of silently omitting imports.
-    #[serde(rename = "local", alias = "entries", alias = "validated")]
+    #[serde(
+        rename = "local",
+        alias = "entries",
+        alias = "validated",
+        alias = "delegated"
+    )]
     entries: BTreeMap<String, Entry>,
     #[serde(default)]
     links: BTreeMap<String, references::Link>,
@@ -162,13 +170,27 @@ impl Serialize for Document {
     fn serialize<S: serde::Serializer>(&self, s: S) -> std::result::Result<S::Ok, S::Error> {
         use serde::ser::SerializeStruct;
         let typed = !self.schemas.is_empty();
-        let mut doc = s.serialize_struct("Document", if typed { 5 } else { 4 })?;
+        let delegated = !self.agents.is_empty();
+        let mut doc =
+            s.serialize_struct("Document", 4 + usize::from(typed) + usize::from(delegated))?;
         doc.serialize_field("title", &self.title)?;
-        doc.serialize_field(if typed { "validated" } else { "local" }, &self.entries)?;
+        doc.serialize_field(
+            if delegated {
+                "delegated"
+            } else if typed {
+                "validated"
+            } else {
+                "local"
+            },
+            &self.entries,
+        )?;
         doc.serialize_field("links", &self.links)?;
         doc.serialize_field("defaults", &self.defaults)?;
         if typed {
             doc.serialize_field("schemas", &self.schemas)?;
+        }
+        if delegated {
+            doc.serialize_field("agents", &self.agents)?;
         }
         doc.end()
     }
@@ -441,6 +463,9 @@ struct Replacement {
 #[derive(Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 enum Command {
+    Agent {
+        request: Box<agent::Request>,
+    },
     Ci {
         request: Box<ci::Request>,
     },
@@ -536,6 +561,7 @@ pub(super) fn execute(operation: &Value, h: &Holder, root: &PublicKeys) -> Resul
 impl Command {
     fn execute(self, h: &Holder, root: &PublicKeys) -> Result<Value> {
         match self {
+            Self::Agent { request } => request.execute(h),
             Self::Ci { request } => request.execute(h),
             Self::Schema {
                 head,
@@ -604,6 +630,7 @@ impl Command {
                 "edit",
                 &Document {
                     title,
+                    agents: BTreeMap::new(),
                     schemas: BTreeMap::new(),
                     defaults: BTreeMap::new(),
                     links: BTreeMap::new(),
@@ -768,6 +795,7 @@ mod tests {
         };
         Document {
             title: "owner only".into(),
+            agents: BTreeMap::new(),
             schemas: BTreeMap::new(),
             defaults: BTreeMap::new(),
             links: BTreeMap::new(),
