@@ -5,6 +5,7 @@ mod agent;
 pub(crate) use agent::trust::process as agent_request;
 mod ci;
 mod deployment;
+mod fleet;
 mod governance;
 mod inventory;
 mod references;
@@ -21,6 +22,21 @@ use zeroize::Zeroizing;
 
 const VERSION: &str = "envarin.poc/config-v1";
 const MAX: usize = 48 * 1024;
+
+fn uuid() -> Result<String> {
+    let mut random = random::<16>()?;
+    random[6] = random[6] & 15 | 64;
+    random[8] = random[8] & 63 | 128;
+    let s = format!("{:032x}", u128::from_be_bytes(*random));
+    Ok(format!(
+        "{}-{}-{}-{}-{}",
+        &s[..8],
+        &s[8..12],
+        &s[12..16],
+        &s[16..20],
+        &s[20..]
+    ))
+}
 
 fn ensure(valid: bool) -> Result<()> {
     if valid { Ok(()) } else { Err(Error::Denied) }

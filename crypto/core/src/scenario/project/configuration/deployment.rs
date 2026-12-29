@@ -62,6 +62,16 @@ pub(super) fn values(view: &Value) -> Result<BTreeMap<String, String>> {
 #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
 pub(super) enum Deployment {
     Key,
+    Fleet {
+        fields: Vec<String>,
+        inputs: Option<fleet::Inputs>,
+    },
+    FleetExport {
+        project: String,
+        environment: String,
+        target: String,
+        stage: fleet::Signed,
+    },
     Trust {
         fields: Vec<String>,
     },
@@ -114,6 +124,13 @@ fn mode_valid(mode: &str) -> bool {
 impl Deployment {
     pub(super) fn execute(self, h: &Holder) -> Result<Value> {
         match self {
+            Self::Fleet { fields, inputs } => fleet::prepare(h, fields, inputs),
+            Self::FleetExport {
+                project,
+                environment,
+                target,
+                stage,
+            } => fleet::export(h, project, environment, target, stage),
             Self::Trust { fields } => {
                 ensure(
                     matches!(fields.len(), 12 | 15 | 18)

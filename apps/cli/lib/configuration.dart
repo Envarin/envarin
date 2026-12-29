@@ -46,6 +46,11 @@ A recipient needs config.read,export,secret.read to export or verify a file.
 publish SET REV ENV TARGET CLIENT SUBJECT PIN PUBLIC_FILE
 releases SET | withdraw SET RELEASE | reports SET RELEASE RECEIPT
 trust-list SET ENV | trust-device SET ENV TARGET initial|PREVIOUS_ID FILE [SIGNED_FILE]
+fleet-baseline SET ENV LABEL PCRS FROM_DIGEST TO_DIGEST
+fleet-group SET ENV LABEL TARGET[,TARGET...]
+fleet-rollout SET ENV GROUP BASELINE CANARIES BATCH SOAK_SECONDS TIMEOUT_SECONDS START_EPOCH RETIRE_EPOCH
+fleet-health SET ENV|all | fleet-export SET ENV ROLLOUT TARGET SIGNED_FILE
+fleet-control SET ENV pause|resume|cancel ROLLOUT HEAD
 Use the UUID of an environment or the literal base. Refresh shares after each edit.
 ''';
 
@@ -658,6 +663,98 @@ extension Configuration on Administration {
           'target': target,
           'environment': env,
         };
+      case ['fleet-health', final set, 'all']:
+        final project = (await head(set))['project'] as String;
+        final environments =
+            await api('GET', 'admin/projects/$project/environments') as List;
+        return fleetProjectHealth(
+          project,
+          environments,
+          (id) async =>
+              await api('GET', 'fleet/sets/$set/environments/$id') as Json,
+        );
+      case ['fleet-health', final set, final env]:
+        return api('GET', 'fleet/sets/$set/environments/$env');
+      case [
+        'fleet-export',
+        final set,
+        final env,
+        final plan,
+        final target,
+        final file,
+      ]:
+        final doc = await head(set);
+        final stage = await api(
+          'GET',
+          'fleet/sets/$set/environments/$env/rollouts/$plan/stages/$target',
+        );
+        final packet = await deploy('fleet_export', {
+          'project': doc['project'],
+          'environment': env,
+          'target': target,
+          'stage': stage,
+        });
+        await savePrivate(file, jsonEncode(packet));
+        return {'id': packet['fields'][3], 'target': target};
+      case [final command, final set, final env, ...final args]
+          when const [
+            'fleet-group',
+            'fleet-baseline',
+            'fleet-rollout',
+            'fleet-control',
+          ].contains(command):
+        final doc = await head(set);
+        await environment(doc, env);
+        final path = 'fleet/sets/$set/environments/$env';
+        final List<String> action;
+        Json? inputs;
+        switch ((command, args)) {
+          case ('fleet-group', [final label, final targets]):
+            action = ['group', label, ...targets.split(',')];
+          case (
+            'fleet-baseline',
+            [final label, final pcrs, final from, final to],
+          ):
+            action = ['baseline', label, pcrs, from, to];
+          case (
+            'fleet-rollout',
+            [
+              final group,
+              final baseline,
+              final canaries,
+              final batch,
+              final soak,
+              final timeout,
+              final start,
+              final retire,
+            ],
+          ):
+            action = [
+              'rollout',
+              group,
+              baseline,
+              canaries,
+              batch,
+              soak,
+              timeout,
+              start,
+              retire,
+            ];
+            inputs = await api('GET', '$path/prepare/$group/$baseline') as Json;
+          case ('fleet-control', [final op, final plan, final previous])
+              when const ['pause', 'resume', 'cancel'].contains(op):
+            action = [op, plan, previous];
+          default:
+            throw const Rejected();
+        }
+        final id = _identifier();
+        final packet = await deploy('fleet', {
+          'fields': [doc['project'], env, id, ...action],
+          if (inputs != null) 'inputs': inputs,
+        });
+        final reply = await api('POST', path, packet);
+        if (reply['id'] != id) throw const Rejected();
+        return reply;
       case ['trust-list', final set, final env]:
         return api('GET', 'releases/sets/$set/trust/$env');
       case [

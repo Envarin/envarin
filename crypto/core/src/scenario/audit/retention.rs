@@ -79,7 +79,11 @@ impl History {
         } else if frame[7] != "-"
             && !matches!(
                 frame[5].as_str(),
-                "config-revision" | "access-review" | "secret-rotation" | "workload-trust"
+                "config-revision"
+                    | "access-review"
+                    | "secret-rotation"
+                    | "workload-trust"
+                    | "fleet-trust"
             )
         {
             self.live.push(Leaf {

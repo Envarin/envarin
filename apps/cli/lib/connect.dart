@@ -18,6 +18,7 @@ import 'rotation_policy.dart';
 
 part 'admin.dart';
 part 'configuration.dart';
+part 'fleet_health.dart';
 part 'ci.dart';
 part 'workload.dart';
 part 'attestation.dart';

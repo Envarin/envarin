@@ -8,7 +8,7 @@ The project owner approves an image. The customer verifier checks the signed pol
 
 ## Provision
 
-1. Apply server migrations through V16. Start a fresh backup chain. Follow [EK and AK enrollment](VERIFICATION.md) including the manufacturer CRL bundle. Record the approved Envarin pin, AK, ordered selection and image digest independently. Keep the signer separate from both TLS keys.
+1. Apply server migrations through V17. Start a fresh backup chain. Follow [EK and AK enrollment](VERIFICATION.md) including the manufacturer CRL bundle. Record the approved Envarin pin, AK, ordered selection and image digest independently. Keep the signer separate from both TLS keys.
 2. Install Python 3.12 and [dependencies](requirements-verifier.txt) on both hosts. Use a build supporting [ML-DSA-65](https://cryptography.io/en/latest/hazmat/primitives/asymmetric/mldsa/). Install `verifier.py` and `attestation_service.py` together in a root-controlled directory. The server also requires OpenSSL 3 and TPM2 tools in `/usr/bin`.
 3. Issue distinct private PKI certificates for server and client authentication. The server certificate must contain its host name or IP in the subject alternative name. Configure [TLS](https://docs.python.org/3/library/ssl.html) trust roots locally and pin the opposite leaf certificate on each endpoint. Get the lower-case hex SHA-256 fingerprint with `openssl x509 -in peer.pem -outform DER | openssl dgst -sha256`. Use the 64 hex characters alone. Use mode 0600 for private keys, 0700 for the state directory and read-only access for the service to its configuration. Restrict key access to the relevant service account.
 4. Use the owner's [policy file](../../protocol/workload-trust.md) with `purpose`, `silence` and `verifier` set. The verifier field contains the verdict signer's Ed25519 public key. From the selected membership run the following commands.
@@ -84,6 +84,8 @@ exec /opt/envarin/venv/bin/python -B /opt/envarin/protection/attestation_service
 An unavailable relay or a rejected proof yields no verdict. A valid signed measurement outside policy may still trigger suspension. Each certificate renewal needs a coordinated peer pin change. Reload profiles by restarting the listener and updating the client profile atomically. Use short-lived transport certificates and remove compromised pins immediately. Manufacturer CRLs cover EK chains only.
 
 ## Controlled OS update
+
+For multiple devices, use the [fleet rollout commands](../../protocol/fleet.md) to sign and release updates in waves.
 
 1. Capture the next image's expected digest independently. Test one canary first. Check that the local unlock policy also permits the new image. A sealed device that cannot unlock after reboot cannot attest. Pick a silence interval at enrollment that accommodates reboot and verification time.
 2. Copy the existing active policy file unchanged and add the following `update` object. Replace both example Unix timestamps. Start may be at most 30 days ahead. The overlap is at most seven days. The retire time must be in the future.
