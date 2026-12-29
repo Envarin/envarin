@@ -2,6 +2,7 @@
 //! The verification code comes from the recipient over a separate channel.
 use super::*;
 mod configuration;
+pub use configuration::schema_diff;
 
 const VERSION: &str = "envarin.poc/project-v1";
 type Scope = [String; 3];

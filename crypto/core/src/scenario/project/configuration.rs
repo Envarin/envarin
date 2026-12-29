@@ -1,5 +1,6 @@
 //! Owner revisions and least-privilege recipient views are independently
 //! encrypted. A replacement proposal only contains a newly supplied value.
+mod ci;
 mod deployment;
 mod governance;
 mod references;
@@ -7,6 +8,7 @@ mod schema;
 use super::{Holder, Record, VERSION as PROJECT};
 use crate::scenario::{PublicKeys, Signatures, check_both};
 use crate::{Error, Result, primitives::*};
+pub use schema::schema_diff;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -439,6 +441,9 @@ struct Replacement {
 #[derive(Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 enum Command {
+    Ci {
+        request: Box<ci::Request>,
+    },
     Schema {
         head: Head,
         peers: Vec<Head>,
@@ -531,6 +536,7 @@ pub(super) fn execute(operation: &Value, h: &Holder, root: &PublicKeys) -> Resul
 impl Command {
     fn execute(self, h: &Holder, root: &PublicKeys) -> Result<Value> {
         match self {
+            Self::Ci { request } => request.execute(h),
             Self::Schema {
                 head,
                 peers,

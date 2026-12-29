@@ -9,6 +9,8 @@ use dual::{DualAuthor, PublicKeys, Signatures, check_both};
 mod identity;
 #[cfg(unix)]
 mod project;
+#[cfg(unix)]
+pub use project::schema_diff;
 pub mod quorum;
 pub mod standby;
 #[cfg(unix)]

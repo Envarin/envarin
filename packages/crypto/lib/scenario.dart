@@ -39,6 +39,7 @@ final class Participant {
   static Future<Participant> start(LabRole role, {bool identity = false}) =>
       _launch(identity ? 'identity' : 'device', role.name);
 
+  static Future<Participant> schema() => _launch('schema', 'diff');
   static Future<Participant> storage() => _launch('storage', 'fixture');
   static Future<Participant> standby(String slot) => _launch('standby', slot);
   static Future<Participant> quorum(String slot) => _launch('quorum', slot);

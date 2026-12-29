@@ -1,0 +1,44 @@
+# Copy to .github/workflows/ in the application repo. Use an isolated runner
+# limited to trusted main builds, with JDK 21, the extension and pinned CLI installed.
+name: Envarin deployment readiness
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  readiness:
+    if: github.ref == 'refs/heads/main'
+    runs-on: [self-hosted, envarin-ci]
+    environment: envarin-ci
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Build application and generate schema
+        run: ./mvnw -B -ntp clean verify
+      - name: Submit encrypted contract and check readiness
+        shell: bash
+        env:
+          ISSUER: ${{ vars.ENVARIN_ISSUER }}
+          API: ${{ vars.ENVARIN_API }}
+          CLIENT: ${{ vars.ENVARIN_CLIENT }}
+          SET_ID: ${{ vars.ENVARIN_SET }}
+          ENV_ID: ${{ vars.ENVARIN_ENVIRONMENT }}
+          OWNER_PIN: ${{ vars.ENVARIN_OWNER_PIN }}
+          DEVICE_PASSWORD: ${{ secrets.ENVARIN_DEVICE_PASSWORD }}
+          CLIENT_SECRET: ${{ secrets.ENVARIN_CLIENT_SECRET }}
+        run: |
+          set +x
+          set -euo pipefail
+          printf '%s\n' "$DEVICE_PASSWORD" "$CLIENT_SECRET" | (
+            unset DEVICE_PASSWORD CLIENT_SECRET
+            exec /opt/envarin/scripts/ci.sh submit /var/lib/envarin/ci runner \
+              "$ISSUER" "$API" "$CLIENT" "$SET_ID" "$ENV_ID" "$OWNER_PIN" \
+              "$GITHUB_SHA" target/envarin-schema.json
+          )
+      # Put deployment steps here so they run only when the check succeeds.

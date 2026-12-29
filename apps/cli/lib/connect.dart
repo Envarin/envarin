@@ -13,6 +13,7 @@ import 'schema.dart';
 
 part 'admin.dart';
 part 'configuration.dart';
+part 'ci.dart';
 part 'workload.dart';
 
 const _client = 'envarin-cli';

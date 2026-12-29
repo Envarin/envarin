@@ -61,6 +61,10 @@ readiness SET ENV
 
 Generation is automatic. Import is an explicit owner action subject to [change control](../../protocol/change-control.md). The preview checks one environment. The import retains project and environment constraints and checks them against the new contract. Keep the application identifier stable across releases. Read the [schema profile](../../protocol/schemas-v1.md) for rule merging, release history and deployment gates.
 
+## Automate submission
+
+The [GitHub Actions example](envarin-ci.yml) runs a clean build and submits the generated file from a trusted runner. Follow the [CI setup](../../protocol/ci-v1.md) to provision a scoped service account and configure the gate. A changed schema still requires owner publication.
+
 ## What becomes a rule
 
 | Declaration | Generated requirement |

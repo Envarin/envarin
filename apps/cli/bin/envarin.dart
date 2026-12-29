@@ -6,6 +6,10 @@ import 'package:envarin_cli/connect.dart';
 import 'package:envarin_crypto/envarin_crypto.dart';
 
 Future<void> main(List<String> args) async {
+  if (args.isNotEmpty && args.first == 'ci') {
+    await ciCommand(args.sublist(1));
+    return;
+  }
   if (args.isNotEmpty && args.first == 'workload') {
     await workloadCommand(args.sublist(1));
     return;
@@ -19,7 +23,7 @@ Future<void> main(List<String> args) async {
     return;
   }
   const usage =
-      'Usage: envarin demo [--json | --store] or envarin scenario [--json | --standby-transcript] or envarin identity --help or envarin connect <issuer> <API origin>\nSynthetic data only. --store emits the encrypted fixture instead of the report.';
+      'Usage: envarin demo [--json | --store] or envarin scenario [--json | --standby-transcript] or envarin ci --help or envarin identity --help or envarin connect <issuer> <API origin>\nSynthetic data only. --store emits the encrypted fixture instead of the report.';
   if (args.length == 1 && args.first == '--help') {
     stdout.writeln(usage);
     return;

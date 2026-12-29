@@ -13,6 +13,8 @@ fn main() -> std::io::Result<()> {
     let mut input = io::stdin().lock();
     let mut peer: Box<Handler> = match kind.as_str() {
         #[cfg(unix)]
+        "schema" => Box::new(envarin_core::scenario::schema_diff),
+        #[cfg(unix)]
         "vault" => {
             let mut session = envarin_core::scenario::vault::Session::open(
                 &role,

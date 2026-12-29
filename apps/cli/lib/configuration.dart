@@ -10,6 +10,10 @@ schema-import SET REV repository|project|ENV FILE
 schema-remove SET REV repository|project|ENV
 schema-check SET ENV FILE (preview a repository schema)
 readiness SET ENV [REV]
+ci-authorize SET REV ENV CLIENT SUBJECT MACHINE_PIN PUBLIC_FILE
+ci-grants SET | ci-revoke SET GRANT | ci-submissions SET
+ci-review SET SUBMISSION RECEIPT
+ci-apply SET REV SUBMISSION RECEIPT [--accept-breaking]
 references SET ENV | ref-default SET REV ENV live|pinned
 include SET REV ENV SOURCE MODE [SECRET_IDS_OR_-] [--prefix]
 reference SET REV ENV SOURCE MODE config|secret ENTRY [--alias]
@@ -202,7 +206,74 @@ extension Configuration on Administration {
       'request': {'action': action, ...request},
     });
 
+    Future<Json> pipeline(String action, Json request) => local('ci', {
+      'request': {'action': action, ...request},
+    });
+
     switch (words) {
+      case [
+        'ci-authorize',
+        final set,
+        final rev,
+        final env,
+        final client,
+        final subject,
+        final pin,
+        final file,
+      ]:
+        if (env == 'base') throw const Rejected();
+        final doc = await head(set, expected: rev);
+        await environment(doc, env);
+        final publicFile = File(file);
+        if (await publicFile.length() > 8192) throw const Rejected();
+        final key = jsonDecode(await publicFile.readAsString()) as Json;
+        final id = _identifier();
+        stderr.writeln(
+          'The pipeline can read the installed repository contract, including names and defaults, and the aggregate readiness result.',
+        );
+        final sealed = await pipeline('authorize', {
+          'head': doc,
+          'environment': env,
+          'client': client,
+          'subject': subject,
+          'expected': pin,
+          'machine': key,
+          'id': id,
+        });
+        final response = await api('POST', 'ci/sets/$set/grants', {
+          'machine': key,
+          'packet': sealed['packet'],
+        });
+        if (response['receipt'] != sealed['receipt'] || response['grant'] != id)
+          throw const Rejected();
+        return {'grant': id, 'owner': sealed['owner'], 'revision': rev};
+      case ['ci-grants', final set]:
+        return api('GET', 'ci/sets/$set/grants');
+      case ['ci-revoke', final set, final grant]:
+        return api('DELETE', 'ci/sets/$set/grants/$grant');
+      case ['ci-submissions', final set]:
+        return api('GET', 'ci/sets/$set/submissions');
+      case [final action, final set, ...final args]
+          when (action == 'ci-review' && args.length == 2) ||
+              (action == 'ci-apply' &&
+                  (args.length == 3 ||
+                      args.length == 4 && args.last == '--accept-breaking')):
+        final apply = action == 'ci-apply';
+        final id = args[apply ? 1 : 0];
+        final doc = await head(set, expected: apply ? args.first : null);
+        final record = await api('GET', 'ci/sets/$set/submissions/$id');
+        final result = await pipeline('review', {
+          'head': doc,
+          'peers': apply ? await peers(set) : [],
+          'grant': record['grant'],
+          'packet': record['packet'],
+          'id': id,
+          'receipt': args[apply ? 2 : 1],
+          'apply': apply,
+          'accept_breaking': apply && args.length == 4,
+        });
+        if (!apply) return result;
+        return submit('sets/$set', doc, result);
       case [final action, final set, final env, ...final args]
           when (action == 'readiness' && args.length <= 1) ||
               (action == 'schema-check' && args.length == 1):

@@ -282,6 +282,7 @@ impl Effective {
 
 #[derive(Default)]
 struct Policy {
+    application: Option<String>,
     versions: BTreeMap<Code, u32>,
     rules: BTreeMap<String, Effective>,
     strict: bool,
@@ -293,16 +294,15 @@ fn issue(layer: Code, index: usize, code: Code) -> Value {
 fn blocked(issue: Value) -> Value {
     json!({"ready":false,"status":"blocked","issues":[issue]})
 }
-impl Document {
-    fn policy(&self, env: &str) -> std::result::Result<Policy, Value> {
+impl Policy {
+    fn compile(layers: &Layers, env: &str) -> std::result::Result<Policy, Value> {
         let mut policy = Policy::default();
-        let mut app = None;
         for (key, layer) in [
             ("repository", "repository"),
             ("project", "project"),
             (env, "environment"),
         ] {
-            let Some(installed) = self.schemas.get(key) else {
+            let Some(installed) = layers.get(key) else {
                 continue;
             };
             let bad = || issue(layer, 0, "invalid-contract");
@@ -317,10 +317,14 @@ impl Document {
             {
                 return Err(bad());
             }
-            if app.as_ref().is_some_and(|s| s != &spec.application) {
+            if policy
+                .application
+                .as_ref()
+                .is_some_and(|s| s != &spec.application)
+            {
                 return Err(issue(layer, 0, "application-conflict"));
             }
-            app = Some(spec.application);
+            policy.application = Some(spec.application);
             policy.strict |= spec.strict;
             policy.versions.insert(layer, installed.revision);
             for (i, (name, rule)) in spec.variables.into_iter().enumerate() {
@@ -341,10 +345,23 @@ impl Document {
         Ok(policy)
     }
 
+    fn repository(contract: &Value) -> Result<Self> {
+        let layers = Layers::from([(
+            "repository".into(),
+            Installed {
+                revision: 0,
+                contract: contract.clone(),
+            },
+        )]);
+        Self::compile(&layers, "base").map_err(|_| Error::Invalid)
+    }
+}
+
+impl Document {
     // Always check the full effective owner view. Project to a recipient only
     // afterwards. Exclusions, unset secrets and explicit empty values win over defaults.
     fn assess(&self, env: &str) -> (Value, Vec<Value>) {
-        let policy = match self.policy(env) {
+        let policy = match Policy::compile(&self.schemas, env) {
             Ok(p) => p,
             Err(e) => return (blocked(e), vec![]),
         };
@@ -434,9 +451,155 @@ impl Document {
     }
 }
 
+/// Credential-free CI comparison. Use the same parser and rule compiler as a signed submission.
+pub fn schema_diff(input: &[u8]) -> Result<Value> {
+    #[derive(Deserialize)]
+    #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
+    enum Request {
+        Diff { base: Value, candidate: Value },
+    }
+    let Request::Diff { base, candidate } = crate::wire::parse(input)?;
+    compare(Some(&base), &candidate)
+}
+
+// Compare the technical requirements independently from whether today's
+// values happen to satisfy them. CI output contains categories only.
+pub(super) fn compare(previous: Option<&Value>, candidate: &Value) -> Result<Value> {
+    let next = Policy::repository(candidate)?;
+    let Some(previous) = previous else {
+        return Ok(json!({"compatibility":"initial","changes":[]}));
+    };
+    if previous == candidate {
+        return Ok(json!({"compatibility":"identical","changes":[]}));
+    }
+    let old = Policy::repository(previous)?;
+    let mut changes = BTreeSet::new();
+    if old.application != next.application {
+        changes.insert("application");
+    }
+    for (name, prior) in &old.rules {
+        let Some(rule) = next.rules.get(name) else {
+            changes.insert("removed");
+            continue;
+        };
+        if prior.kind != rule.kind {
+            changes.insert("type");
+        }
+        if prior.secret != rule.secret {
+            changes.insert(if prior.secret {
+                "secrecy-downgrade"
+            } else {
+                "new-secret"
+            });
+        }
+        if prior.default != rule.default {
+            changes.insert("default");
+        }
+        if !prior.required && rule.required {
+            changes.insert("required");
+        }
+        if !prior.non_blank && rule.non_blank {
+            changes.insert("non-blank");
+        }
+        if rule.min.unwrap_or(i64::MIN) > prior.min.unwrap_or(i64::MIN)
+            || rule.max.unwrap_or(i64::MAX) < prior.max.unwrap_or(i64::MAX)
+        {
+            changes.insert("range");
+        }
+        for (now, before) in [(&rule.scalars, &prior.scalars), (&rule.utf16, &prior.utf16)] {
+            if now.min > before.min
+                || now.max.unwrap_or(usize::MAX) < before.max.unwrap_or(usize::MAX)
+            {
+                changes.insert("length");
+            }
+        }
+        if let (Some(a), Some(b)) = (&prior.choices, &rule.choices)
+            && !a.is_subset(b)
+        {
+            changes.insert("enum");
+        }
+    }
+    for (name, rule) in &next.rules {
+        if !old.rules.contains_key(name) && rule.required && rule.default.is_none() {
+            changes.insert("required");
+        }
+    }
+    Ok(
+        json!({"compatibility":if changes.is_empty() {"compatible"} else {"incompatible"}, "changes":changes}),
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn contract_changes_are_value_independent_and_redacted() -> Result<()> {
+        let contract = |rule: Value| json!({"schemaVersion":1,"application":"app","variables":{"PRIVATE_KEY":rule}});
+        for (old, new, code) in [
+            (
+                json!({"type":"integer"}),
+                json!({"type":"integer","maximum":50}),
+                "range",
+            ),
+            (json!({"type":"boolean"}), json!({"type":"string"}), "type"),
+            (
+                json!({"type":"string","secret":true}),
+                json!({"type":"string"}),
+                "secrecy-downgrade",
+            ),
+            (
+                json!({"type":"string"}),
+                json!({"type":"string","required":true}),
+                "required",
+            ),
+            (
+                json!({"type":"string"}),
+                json!({"type":"string","minLength":8}),
+                "length",
+            ),
+            (
+                json!({"type":"string","default":"sampleOld"}),
+                json!({"type":"string","default":"sampleNew"}),
+                "default",
+            ),
+            (
+                json!({"type":"enum","values":["A","B"]}),
+                json!({"type":"enum","values":["A"]}),
+                "enum",
+            ),
+        ] {
+            let report = compare(Some(&contract(old)), &contract(new))?;
+            assert_eq!(
+                report,
+                json!({"compatibility":"incompatible","changes":[code]})
+            );
+        }
+        let prior = contract(json!({"type":"integer","maximum":10}));
+        assert_eq!(compare(None, &prior)?["compatibility"], "initial");
+        assert_eq!(compare(Some(&prior), &prior)?["compatibility"], "identical");
+        let relaxed = contract(json!({"type":"integer","maximum":11}));
+        assert_eq!(
+            compare(Some(&prior), &relaxed)?["compatibility"],
+            "compatible"
+        );
+        let mut next = prior.clone();
+        next["variables"]["EXTRA"] = json!({"type":"string","required":true});
+        assert_eq!(
+            compare(Some(&prior), &next)?["changes"],
+            json!(["required"])
+        );
+        next["variables"]
+            .as_object_mut()
+            .unwrap()
+            .remove("PRIVATE_KEY");
+        assert_eq!(
+            compare(Some(&prior), &next)?["changes"],
+            json!(["removed", "required"])
+        );
+        assert!(compare(None, &json!({})).is_err());
+        Ok(())
+    }
+
     fn doc(rule: Value) -> Document {
         let mut d = Document {
             title: "app".into(),
