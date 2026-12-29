@@ -7,7 +7,15 @@ import 'dart:convert';
 import 'dart:io';
 import 'envarin_crypto.dart' show Json;
 
-enum LabRole { owner, writer, approver, developer, deployment, recovery }
+enum LabRole {
+  owner,
+  writer,
+  approver,
+  developer,
+  deployment,
+  recovery,
+  member,
+}
 
 final class Rejected implements Exception {
   const Rejected();
@@ -41,7 +49,8 @@ final class Participant {
     String label,
     List<String> unlock,
   ) async {
-    if (unlock.length != (operation == 'add' ? 2 : 1) ||
+    if (unlock.length !=
+            (operation == 'add' || operation == 'enroll' ? 2 : 1) ||
         unlock.any(
           (s) =>
               s.contains('\n') ||

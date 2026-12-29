@@ -32,6 +32,18 @@ This starts separate devices for the owner, supplier writer, approver, developer
 
 Run `./scripts/identity.sh --help` for the native commands. The [recovery and identity guide](protocol/recovery-and-identity.md) covers enrollment, separate passwords, local revocation and the consequences of losing a standby. Use an isolated directory and synthetic credentials.
 
+## Sign in and switch relationships
+
+The [native CLI](apps/cli/lib/connect.dart) opens a Keycloak authorization-code flow in the system browser with PKCE S256. Use a matching Community server checkout. The following command starts a temporary local lab, creates separate direct and organization vaults, and opens an interactive session.
+
+```sh
+cd ../envarin-server
+./mvnw verify
+python3 examples/lab/run.py --client ../envarin --interactive
+```
+
+For an existing lab with a trusted issuer and API, use `./scripts/connect.sh <issuer> <API-origin>`. Read the [member-v1 guide](protocol/member-v1.md) for enrollment, switching, revocation and trust boundaries. This native profile does not change the Flutter demo.
+
 ## Try the Flutter lab
 
 On a Mac with Xcode and Flutter installed, build the local app for the host CPU. The build script verifies the local signature and runs the packaged app’s self-test. Open **Envarin Lab** and select **Run experiment**.

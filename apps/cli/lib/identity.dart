@@ -10,11 +10,11 @@ Usage: identity <operation> <role> <directory> [device-label]
   list     Verify the signed directory and show device fingerprints
   check    Unlock an active device and verify its registered keys
   revoke   Revoke a device locally and retain its history
-Roles: owner, writer, approver, deployment, recovery
+Roles: owner, writer, approver, deployment, recovery, member
 Use a device label for add, check and revoke. Temporary sessions cannot persist.
 ''';
 
-String _read(String prompt, {bool confirm = false}) {
+String readLabPassword(String prompt, {bool confirm = false}) {
   String input(String title) {
     if (!stdin.hasTerminal) throw StateError('Interactive terminal required');
     final old = stdin.echoMode;
@@ -51,11 +51,12 @@ Future<void> manageIdentity(List<String> args) async {
   try {
     final role = LabRole.values.byName(args[1]);
     final secrets = [
-      _read(
+      readLabPassword(
         action == 'check' ? 'Device password: ' : 'Relationship password: ',
         confirm: action == 'init',
       ),
-      if (action == 'add') _read('New device password: ', confirm: true),
+      if (action == 'add')
+        readLabPassword('New device password: ', confirm: true),
     ];
     final peer = await Participant.vault(
       role,

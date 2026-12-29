@@ -2,15 +2,20 @@ import 'dart:convert';
 import 'dart:io';
 import 'package:envarin_cli/scenario.dart';
 import 'package:envarin_cli/identity.dart';
+import 'package:envarin_cli/connect.dart';
 import 'package:envarin_crypto/envarin_crypto.dart';
 
 Future<void> main(List<String> args) async {
+  if (args.isNotEmpty && args.first == 'connect') {
+    await connect(args.skip(1).toList());
+    return;
+  }
   if (args.isNotEmpty && args.first == 'identity') {
     await manageIdentity(args.skip(1).toList());
     return;
   }
   const usage =
-      'Usage: envarin demo [--json | --store] or envarin scenario [--json | --standby-transcript] or envarin identity --help\nSynthetic data only. --store emits the encrypted fixture instead of the report.';
+      'Usage: envarin demo [--json | --store] or envarin scenario [--json | --standby-transcript] or envarin identity --help or envarin connect <issuer> <API origin>\nSynthetic data only. --store emits the encrypted fixture instead of the report.';
   if (args.length == 1 && args.first == '--help') {
     stdout.writeln(usage);
     return;

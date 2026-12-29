@@ -61,7 +61,14 @@ Future<Json> runScenario({void Function(Json)? onStandby}) async {
     final directory = <String, dynamic>{};
     final pins = <String, dynamic>{};
     late Json otherDevice;
-    for (final role in LabRole.values) {
+    for (final role in [
+      owner,
+      writer,
+      approver,
+      developer,
+      deployment,
+      recovery,
+    ]) {
       final device = devices[role] = await Participant.start(role);
       final identity = await Participant.start(role, identity: true);
       try {

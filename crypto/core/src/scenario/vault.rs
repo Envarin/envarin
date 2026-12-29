@@ -196,7 +196,72 @@ fn describe(body: &DirectoryState) -> Result<Value> {
     )
 }
 
+// This profile cannot sign arbitrary payloads or process-v2 operations.
+const MEMBER_PROFILE: &str = "envarin.poc/member-v1";
+
+struct Member {
+    signer: DualAuthor,
+    root: Option<DualAuthor>,
+    encryption: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Selection {
+    op: String,
+    relationship: String,
+    nonce: String,
+}
+
+impl Member {
+    fn respond(self, state: &DirectoryState, input: &[u8]) -> Result<Value> {
+        let Selection {
+            op,
+            relationship,
+            nonce,
+        } = crate::wire::parse(input)?;
+        if op != "select"
+            || decode(&nonce)?.len() != 32
+            || relationship.len() != 36
+            || !relationship.bytes().enumerate().all(|(i, b)| {
+                if matches!(i, 8 | 13 | 18 | 23) {
+                    b == b'-'
+                } else {
+                    b.is_ascii_digit() || (b'a'..=b'f').contains(&b)
+                }
+            })
+        {
+            return Err(Error::Invalid);
+        }
+        let action = if self.root.is_some() {
+            "enroll"
+        } else {
+            "activate"
+        };
+        let signing = self.signer.public();
+        let data = (
+            MEMBER_PROFILE,
+            action,
+            &relationship,
+            &nonce,
+            &state.root,
+            &signing,
+            &self.encryption,
+        );
+        let proof = self.signer.sign(&data)?;
+        let certificate = self
+            .root
+            .map(|key| key.sign(&(MEMBER_PROFILE, "certify", &data)))
+            .transpose()?;
+        Ok(
+            json!({"nonce":nonce,"root":state.root,"signing":signing,"encryption":self.encryption,
+                  "proof":proof,"certificate":certificate}),
+        )
+    }
+}
+
 pub struct Session {
+    member: Option<Member>,
     dir: PathBuf,
     role: Role,
     label: String,
@@ -213,13 +278,18 @@ impl Session {
         // Consume the entire credential preamble before any rejection so it
         // can never be parsed as a JSON operation.
         let unlock = password(reader)?;
-        let extra = if action == "add" {
+        let extra = if action == "add" || action == "enroll" {
             Some(password(reader)?)
         } else {
             None
         };
         let role: Role = serde_json::from_value(json!(role)).map_err(|_| Error::Invalid)?;
         if role.binding().2 == "temporary" {
+            return Err(Error::Denied);
+        }
+        if matches!(action.as_str(), "enroll" | "activate") && role != Role::Member
+            || role == Role::Member && matches!(action.as_str(), "device" | "identity" | "standby")
+        {
             return Err(Error::Denied);
         }
         validate_label(label)?;
@@ -234,6 +304,7 @@ impl Session {
         let guard = io(File::open(&dir))?;
         guard.try_lock().map_err(|_| Error::Denied)?;
         let root_scope = (FORMAT, PROFILE, role, "root");
+        let mut member = None;
         let mut participant = None;
         let mut workload = None;
         if action == "init" {
@@ -263,7 +334,7 @@ impl Session {
             );
             let name = format!("device-{label}.vault");
             match action.as_str() {
-                "check" | "standby" | "device" => {
+                "check" | "standby" | "device" | "enroll" | "activate" => {
                     let entry = state.devices.get(label).ok_or(Error::Recipient)?;
                     if entry.revoked.is_some() {
                         return Err(Error::Denied);
@@ -278,7 +349,24 @@ impl Session {
                     if entry.signing != signer.public() || entry.encryption != device.public() {
                         return Err(Error::Recipient);
                     }
-                    if action == "standby" {
+                    if action == "activate" || action == "enroll" {
+                        let root = if let Some(password) = extra {
+                            let file: Locked = read(&dir.join("root.vault"))?;
+                            let key =
+                                DualAuthor::from_seeds(&file.decrypt(&password, &root_scope)?)?;
+                            if key.public() != state.root {
+                                return Err(Error::Recipient);
+                            }
+                            Some(key)
+                        } else {
+                            None
+                        };
+                        member = Some(Member {
+                            signer,
+                            root,
+                            encryption: device.public(),
+                        });
+                    } else if action == "standby" {
                         if role != Role::Deployment {
                             return Err(Error::Denied);
                         }
@@ -344,6 +432,7 @@ impl Session {
         }
         let state = directory(&dir, role)?;
         Ok(Self {
+            member,
             dir,
             role,
             label: label.clone(),
@@ -358,9 +447,13 @@ impl Session {
         guard.try_lock_shared().map_err(|_| Error::Denied)?;
         let state = directory(&self.dir, self.role)?;
         if fingerprint(&state)? != self.checkpoint {
+            self.member = None;
             self.workload = None;
             self.participant = None;
             return Err(Error::Stale);
+        }
+        if let Some(member) = self.member.take() {
+            return member.respond(&state, input);
         }
         if let Some(peer) = self.participant.as_mut() {
             return peer.request(input);
@@ -442,6 +535,47 @@ mod tests {
         assert!(vault("check", "laptop", device).is_err());
         Ok(())
     }
+    #[test]
+    fn member_selection_is_scoped_single_use_and_checks_local_revocation() -> Result<()> {
+        let dir = Temp(std::env::temp_dir().join(format!(
+            "member-test-{:032x}",
+            u128::from_le_bytes(*random()?)
+        )));
+        let vault = |action: &str, pass: &str| {
+            Session::open(
+                "member",
+                &[
+                    action.to_string(),
+                    dir.0.to_str().unwrap().into(),
+                    "laptop".into(),
+                ],
+                &mut pass.as_bytes(),
+            )
+        };
+        let root = "synthetic-root-only\n";
+        let device = "synthetic-device-only\n";
+        vault("init", root)?;
+        vault("add", &format!("{root}{device}"))?;
+        let command = bytes(
+            &json!({"op":"select","relationship":"deadbeef-0000-4000-8000-000000000001",
+            "nonce":encode(random::<32>()?.as_slice())}),
+        )?;
+        assert!(vault("enroll", &format!("{device}{device}")).is_err());
+        let mut enroll = vault("enroll", &format!("{device}{root}"))?;
+        let evidence = enroll.request(&command)?;
+        assert!(evidence["certificate"]["ml_dsa_65"].is_string());
+        assert!(enroll.request(&command).is_err());
+        let mut open = vault("activate", device)?;
+        let proof = open.request(&command)?;
+        assert_eq!(proof["signing"], evidence["signing"]);
+        assert!(proof["certificate"].is_null());
+        let mut stale = vault("activate", device)?;
+        vault("revoke", root)?;
+        assert_eq!(stale.request(&command), Err(Error::Stale));
+        assert!(vault("activate", device).is_err());
+        Ok(())
+    }
+
     #[test]
     fn vault_contents_are_bound_to_device_and_version() -> Result<()> {
         let mut record = Locked::encrypt(b"synthetic-passphrase", &"a", b"sample synthetic key")?;

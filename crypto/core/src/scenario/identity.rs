@@ -12,6 +12,7 @@ pub(super) enum Role {
     Developer,
     Deployment,
     Recovery,
+    Member,
 }
 use Role::*;
 pub(super) const ROLES: [Role; 6] = [Owner, Writer, Approver, Developer, Deployment, Recovery];
@@ -20,6 +21,7 @@ impl Role {
     // The writer and developer model the same person through different relationships.
     pub(super) fn binding(self) -> (&'static str, &'static str, &'static str) {
         match self {
+            Member => ("interactive", "explicit", "personal"),
             Owner => ("person-1", "project-owner", "managed"),
             Writer => ("person-2", "supplier", "managed"),
             Approver => ("person-3", "project-owner", "managed"),

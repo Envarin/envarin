@@ -46,6 +46,9 @@ pub struct Participant {
 impl Participant {
     pub fn new(kind: &str, role: &str) -> Result<Self> {
         let role = serde_json::from_value::<Role>(json!(role)).map_err(|_| Error::Invalid)?;
+        if role == Role::Member {
+            return Err(Error::Denied);
+        }
         let private = match kind {
             "identity" => Private::Root(Box::new(Identity::new(role)?)),
             "device" => Private::Device(Box::new(Endpoint::new(role)?)),
