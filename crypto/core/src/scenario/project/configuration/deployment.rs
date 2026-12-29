@@ -116,7 +116,8 @@ impl Deployment {
         match self {
             Self::Trust { fields } => {
                 ensure(
-                    fields.len() == 12 && fields.iter().all(|f| !f.is_empty() && f.len() <= 1024),
+                    matches!(fields.len(), 12 | 15)
+                        && fields.iter().all(|f| !f.is_empty() && f.len() <= 1024),
                 )?;
                 let proof = h.0.sign(&(VERSION, "workload-trust", &fields))?;
                 Ok(json!({"fields":fields,"proof":proof}))

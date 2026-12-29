@@ -15,7 +15,7 @@ def run(tool, *args):
 
 
 def key(handle):
-    run("createprimary","-C",("o" if handle.endswith("1") else "e"),"-G","rsa2048:rsassa-sha256:null","-g","sha256",
+    run("createprimary","-C",("o" if handle.endswith("1") else "e"),"-G","rsa2048:rsassa-sha256:null","-g",("sha384" if handle.endswith("3") else "sha256"),
         "-a","fixedtpm|fixedparent|sensitivedataorigin|userwithauth|restricted|sign",
         "-c","/tmp/key")
     run("evictcontrol","-C","o","-c","/tmp/key",handle)
@@ -31,7 +31,7 @@ if __name__=="__main__":
                 break
             time.sleep(.02)
         keys=[]
-        for handle in ("0x81000011","0x81000012"):
+        for handle in ("0x81000011","0x81000012","0x81000013"):
             keys.append(key(handle))
         print(json.dumps(keys))
     elif sys.argv[1]=="drift":

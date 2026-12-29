@@ -88,6 +88,7 @@ Future<(bool, int)> check(
   );
   try {
     final path = '/v1/agents/sets/${args[6]}/${args[8]}';
+    Workload(Directory(args[1]), args[2], password).protect(connection, path);
     final task = await connection.request('GET', path) as Json;
     if (task.length != 4 ||
         !task.containsKey('candidate') ||
@@ -234,7 +235,7 @@ Future<void> main(List<String> args) async {
           exitCode = ready ? 0 : 2;
           return;
         }
-        seconds = delay;
+        seconds = Attestation.configured ? delay.clamp(1, 15) : delay;
       } catch (_) {
         if (!watch) rethrow;
         stderr.writeln('Agent unavailable. Retrying the current binding.');

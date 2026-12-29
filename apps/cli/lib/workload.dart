@@ -139,6 +139,16 @@ class Workload {
       '$base/challenges/$instance/$mode',
       ticket: await ticket(session, id, receipt, 'challenge'),
     );
+    Future<void> renew() async {
+      if (refresh == null) throw const Rejected();
+      session = await refresh();
+      challenge = await session.request(
+        'POST',
+        '$base/challenges/$instance/$mode',
+        ticket: await ticket(session, id, receipt, 'challenge'),
+      );
+    }
+
     final bool success;
     if (leased) {
       final childValues = Map<String, String>.of(values);
@@ -146,14 +156,7 @@ class Workload {
         leaseFile!,
         childValues.remove('ENVARIN_DATABASE_LEASE'),
       );
-      success = await lease.supervise(command, childValues, () async {
-        session = await refresh!();
-        challenge = await session.request(
-          'POST',
-          '$base/challenges/$instance/$mode',
-          ticket: await ticket(session, id, receipt, 'challenge'),
-        );
-      });
+      success = await lease.supervise(command, childValues, renew);
     } else if (check) {
       final host = Platform.environment;
       var matches = true;
@@ -173,8 +176,16 @@ class Workload {
         child.stdout.drain<void>(),
         child.stderr.drain<void>(),
       ]);
-      await child.stdin.close();
-      success = await child.exitCode == 0;
+      try {
+        await child.stdin.close();
+        final status = Attestation.configured
+            ? await ProcessWatch(child.exitCode).supervise(renew)
+            : await child.exitCode;
+        success = status == 0;
+      } catch (_) {
+        child.kill(ProcessSignal.sigkill);
+        rethrow;
+      }
       await drains;
     }
     final report = await _operation('report', {

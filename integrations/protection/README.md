@@ -143,3 +143,5 @@ python3 -m unittest discover -s integrations/protection -p test_machine.py -v
 ```
 
 Validate physical TPM behavior across reboots, vendor module authentication and live IAM policies separately before relying on them. The emulator does not establish these properties.
+
+For customer-operated EK checks, credential activation and measured boot replay, see [independent verification](VERIFICATION.md).

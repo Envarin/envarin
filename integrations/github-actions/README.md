@@ -103,3 +103,20 @@ After exit 0 transfer the report to the runner through an existing artifact chan
 Pin the Agent public fingerprint, assignment UUID and revision of the provider handle set through protected configuration. The Agent checks its live authorization, journal, current generation, old credential revocation and every workload observation before signing. The report expires at the earliest of 60 seconds, the renewal deadline or the assignment expiry. It can be verified multiple times in that same workflow attempt during this interval. A later revocation cannot invalidate an already issued offline report before its expiry. Synchronize clocks and mint a new report for each attempt.
 
 Run `python3 -m unittest discover -s integrations/github-actions` after building the CLI. The matching server lab tests the signed report with the actual Agent, including changed run attempts and forged report contents.
+
+### Attested CI submissions
+
+For `submit` and `submit-oidc`, enroll the runner with [purpose ci](../../protocol/workload-trust.md) and add this property to the trusted runner profile. Keep the profile and executables outside the source checkout. Use a self-hosted runner with the approved TPM. Omit `verifier` only when the owner has not pinned an independent verifier.
+
+```json
+{
+  "attestation": {
+    "helper": "/opt/envarin/quote.py",
+    "ak": "0x81000011",
+    "pcrs": "7",
+    "verifier": "/opt/envarin/relay"
+  }
+}
+```
+
+The runner obtains fresh evidence for grant retrieval and submission. For infrequent jobs use a silence window of zero or schedule trusted runs often enough to meet the deadline. The offline checks of signed rotation reports do not contact the coordinator.

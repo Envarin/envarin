@@ -7,6 +7,7 @@ import 'package:crypto/crypto.dart';
 import 'package:envarin_crypto/envarin_crypto.dart' show Json;
 import 'package:envarin_crypto/scenario.dart' show Rejected;
 import 'federation.dart';
+import 'process_watch.dart';
 
 void _require(bool ok) {
   if (!ok) throw const Rejected();
@@ -208,12 +209,14 @@ class DatabaseLease {
         process.stderr.drain<void>(),
       ]);
       await process.stdin.close();
+      final monitored = Platform.environment.containsKey(
+        'ENVARIN_QUOTE_HELPER',
+      );
+      final watch = ProcessWatch(process.exitCode);
       while (!stopping) {
-        final delay = min(60000, remaining ~/ 2);
+        final delay = min(monitored ? 15000 : 60000, remaining ~/ 2);
         _require(delay > 0);
-        final status = await process.exitCode
-            .then<int?>((code) => code)
-            .timeout(Duration(milliseconds: delay), onTimeout: () => null);
+        final status = await watch.poll(Duration(milliseconds: delay));
         if (status != null) {
           child = null;
           await drains.timeout(const Duration(seconds: 2));
@@ -223,7 +226,11 @@ class DatabaseLease {
         final timeout = remaining - 3000;
         _require(timeout > 0);
         await (() async {
-          await authorize();
+          if (monitored) {
+            await authorize().timeout(const Duration(seconds: 15));
+          } else {
+            await authorize();
+          }
           _require(!stopping && remaining > 3000);
           await _renew();
         })().timeout(Duration(milliseconds: timeout));

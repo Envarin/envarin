@@ -25,10 +25,12 @@ def document(path):
     return json.loads(file.read_bytes())
 
 
-def execute(args, device, data="", *, protection=None):
+def execute(args, device, data="", *, protection=None, attestation=None):
     child = {"ENVARIN_POC_DEVICE":str(device)}
     if protection is not None:
         child["ENVARIN_DEVICE_PROFILE"] = protection
+    if attestation is not None:
+        child.update(attestation)
     result = subprocess.run(args, input=data.encode(), capture_output=True, timeout=90,
                             env=child)
     require(result.returncode in (0, 2, 3, 4))
@@ -57,6 +59,15 @@ def gate(env):
         profile = document(env["GATE_PROFILE"])
         args = [profile[k] for k in ("directory","label","issuer","api","client","set","environment","owner_pin")]
         options = {}
+        if "attestation" in profile:
+            policy = profile["attestation"]
+            require(set(policy) in ({"helper","ak","pcrs"},{"helper","ak","pcrs","verifier"}))
+            require(Path(policy["helper"]).is_absolute())
+            options["attestation"] = dict(ENVARIN_QUOTE_HELPER=policy["helper"],
+                                          ENVARIN_AK=policy["ak"],ENVARIN_PCRS=policy["pcrs"])
+            if "verifier" in policy:
+                require(Path(policy["verifier"]).is_absolute())
+                options["attestation"]["ENVARIN_VERIFIER_HELPER"] = policy["verifier"]
         if "device_profile" in profile:
             require(mode == "submit-oidc" and "ENVARIN_DEVICE_PASSWORD" not in env
                     and Path(profile["device_profile"]).is_absolute())
@@ -66,7 +77,7 @@ def gate(env):
             credential = assertion(env, profile["issuer"])
         else:
             credential = env["ENVARIN_CLIENT_SECRET"]
-        lines = [credential] if options else [env["ENVARIN_DEVICE_PASSWORD"],credential]
+        lines = [credential] if "protection" in options else [env["ENVARIN_DEVICE_PASSWORD"],credential]
         require(all(s and "\n" not in s and "\r" not in s for s in lines))
         command = [*cli, mode, *args, sha, env["GATE_SCHEMA"]]
         if revision:

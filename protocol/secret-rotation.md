@@ -2,7 +2,7 @@
 
 This proof of concept runs the coordinator on the customer host in a connected owner CLI. The provider creates overlapping credentials. Envarin updates the encrypted sets, obtains the required approvals, publishes releases and waits for signed workload checks. Only then does the coordinator request retirement and independently query the provider for both credential states.
 
-Use **synthetic data only**. Run the matching V14 server and CLI builds. The disposable lab in the server repository runs a complete example with a separate [API-key authority](../integrations/rotation/api_keys.py), two linked sets and a simulated deployment inbox. It creates and removes its own provider directory. No production service is contacted.
+Use **synthetic data only**. Run the matching V15 server and CLI builds. The disposable lab in the server repository runs a complete example with a separate [API-key authority](../integrations/rotation/api_keys.py), two linked sets and a simulated deployment inbox. It creates and removes its own provider directory. No production service is contacted.
 
 ## Before starting
 

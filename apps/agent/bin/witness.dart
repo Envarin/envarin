@@ -24,6 +24,11 @@ Future<Json> witness(List<String> args, String password, String? secret) async {
       );
       try {
         final base = '/v1/audit/$project';
+        Workload(
+          Directory(args[1]),
+          args[2],
+          password,
+        ).protect(connection, base);
         head = await connection.request('POST', '$base/pulse/$pulse') as Json;
         final height = head['height'] as int;
         if (height < 1 || height > 200000) throw const Rejected();
@@ -140,6 +145,10 @@ Future<void> witnessCommand(List<String> args) async {
       stderr.writeln('Audit witness unavailable. Check access and storage.');
       if (!watch) exitCode = 1;
     }
-    if (watch) await Future<void>.delayed(const Duration(seconds: 60));
+    if (watch) {
+      await Future<void>.delayed(
+        Duration(seconds: Attestation.configured ? 15 : 60),
+      );
+    }
   } while (watch);
 }

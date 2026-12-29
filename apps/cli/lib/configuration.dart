@@ -683,9 +683,17 @@ extension Configuration on Administration {
           'digest',
           'seconds',
         ];
-        if (policy.length != keys.length ||
-            !policy.keys.every(keys.contains) ||
-            policy['seconds'] is! int)
+        final extended = policy.length != keys.length;
+        if (!keys.every(policy.containsKey) ||
+            !policy.keys.every(
+              {...keys, 'purpose', 'silence', 'verifier'}.contains,
+            ) ||
+            policy['seconds'] is! int ||
+            (extended &&
+                (policy['purpose'] is! String ||
+                    policy['silence'] is! int ||
+                    (policy.containsKey('verifier') &&
+                        policy['verifier'] is! String))))
           throw const Rejected();
         final packet = await deploy('trust', {
           'fields': [
@@ -696,6 +704,11 @@ extension Configuration on Administration {
             predecessor,
             for (final key in keys)
               key == 'seconds' ? policy[key].toString() : policy[key] as String,
+            if (extended) ...[
+              policy['purpose'],
+              policy['silence'].toString(),
+              policy['verifier'] ?? '-',
+            ],
           ],
         });
         final reply = await api(

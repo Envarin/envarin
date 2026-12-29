@@ -125,3 +125,16 @@ class ActionTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             gate(self.env)
         assertion.assert_called_once()
+        policy = dict(helper="/trusted/quote", ak="0x81000011", pcrs="7", verifier="/trusted/relay")
+        profile.write_text(json.dumps(dict(data,attestation=policy)))
+        self.assertEqual(gate(self.env),(0,"ready","9"))
+        self.assertEqual(run.call_args.kwargs["env"], {
+            "ENVARIN_POC_DEVICE":str(Path(self.env["GATE_BIN"])/"envarin-device"),
+            "ENVARIN_DEVICE_PROFILE":data["device_profile"],
+            "ENVARIN_QUOTE_HELPER":policy["helper"], "ENVARIN_AK":policy["ak"],
+            "ENVARIN_PCRS":"7", "ENVARIN_VERIFIER_HELPER":policy["verifier"]})
+        for change in (dict(helper="relative"),dict(verifier="relative"),dict(PATH="/tmp")):
+            profile.write_text(json.dumps(dict(data,attestation={**policy,**change})))
+            with self.assertRaises(ValueError):
+                gate(self.env)
+        self.assertEqual(run.call_count,2)

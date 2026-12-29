@@ -74,6 +74,7 @@ Exit 0 ready, 2 pending owner action, 3 incompatible, 4 blocked, 1 unavailable.'
     );
     try {
       final path = '/v1/ci/sets/$set/environments/$env';
+      Workload(Directory(dir), label, password).protect(session, path);
       final grant = await session.request('GET', path);
       final id = _identifier();
       final peer = await Participant.vault(

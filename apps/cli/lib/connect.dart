@@ -10,6 +10,7 @@ import 'package:envarin_crypto/scenario.dart';
 import 'identity.dart';
 import 'federation.dart';
 import 'database_lease.dart';
+import 'process_watch.dart';
 import 'crypto_health.dart';
 import 'exports.dart';
 import 'schema.dart';
@@ -149,7 +150,29 @@ class Connection {
     }
   }
 
+  Future<String?> Function(String, String)? _proof;
   Future<dynamic> request(
+    String method,
+    String path, {
+    Json? data,
+    String? relationship,
+    String? ticket,
+  }) async {
+    if (_proof != null) {
+      if (ticket != null || relationship != null) throw const Rejected();
+      ticket = await _proof!(method, path);
+      if (ticket == null) throw const Rejected();
+    }
+    return _send(
+      method,
+      path,
+      data: data,
+      relationship: relationship,
+      ticket: ticket,
+    );
+  }
+
+  Future<dynamic> _send(
     String method,
     String path, {
     Json? data,
