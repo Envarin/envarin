@@ -6,7 +6,7 @@ Future<void> ciCommand(List<String> args) async {
   const usage =
       '''ci diff BASE_SCHEMA CANDIDATE_SCHEMA (offline, exit 3 for incompatible changes)
 ci submit|submit-oidc DIR LABEL ISSUER API CLIENT SET ENV OWNER_PIN BUILD_SHA SCHEMA [--revision REV]
-Pass the device password and client secret (submit) or assertion (submit-oidc) on separate lines via private stdin. Omit the client secret for projected Kubernetes tokens.
+Pass the device password (omit for ENVARIN_DEVICE_PROFILE) and client secret (submit) or assertion (submit-oidc) on separate lines via private stdin. Omit the client secret for projected Kubernetes tokens.
 Exit 0 ready, 2 pending owner action, 3 incompatible, 4 blocked, 1 unavailable.''';
   if (args.length == 1 && args.first == '--help') {
     stdout.writeln(usage);
@@ -60,7 +60,11 @@ Exit 0 ready, 2 pending owner action, 3 incompatible, 4 blocked, 1 unavailable.'
     String credential(String prompt) => stdin.hasTerminal
         ? readLabPassword(prompt)
         : stdin.readLineSync(encoding: utf8)!;
-    final password = credential('Device password: ');
+    final password = await MachineProtection.unlock(
+      args,
+      'ci',
+      () => credential('Device password: '),
+    );
     final session = await Workload.login(
       Uri.parse(issuer),
       Uri.parse(api),

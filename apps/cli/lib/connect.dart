@@ -19,6 +19,7 @@ part 'admin.dart';
 part 'configuration.dart';
 part 'ci.dart';
 part 'workload.dart';
+part 'protection.dart';
 part 'rotation.dart';
 
 const _client = 'envarin-cli';

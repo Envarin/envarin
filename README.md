@@ -17,6 +17,10 @@ The owner invites a second client without encrypting the revision again. The dep
 
 The script builds Rust in release mode, resolves the locked Dart packages and sets `ENVARIN_POC_LIBRARY` for the process. The first run downloads dependencies. No backend or account is required.
 
+## Provision a workload device
+
+Use [protected workload devices](integrations/protection/README.md) to create and reopen a device through TPM 2.0, PKCS#11 or AWS KMS. Combine the device with Kubernetes or GitHub Actions federation to omit both Envarin and Keycloak passwords. The operator still verifies the public fingerprint and grants access.
+
 ## Rotate secrets
 
 Use [workload identities and Vault database leases](protocol/workload-identity.md) for per-process credentials.

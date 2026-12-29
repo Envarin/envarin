@@ -20,7 +20,7 @@ envarin-agent once|watch DIR LABEL ISSUER API CLIENT SET ENV BINDING OWNER_PIN v
 envarin-agent once|watch|reconcile|recover DIR LABEL ISSUER API CLIENT SET ENV BINDING OWNER_PIN rotate POLICY_FILE
 envarin-agent attest DIR LABEL ISSUER API CLIENT SET ENV BINDING OWNER_PIN rotate POLICY_FILE BUILD_SHA RUN_ID-ATTEMPT
 envarin-agent emergency DIR LABEL ISSUER API CLIENT SET ENV BINDING OWNER_PIN rotate POLICY_FILE INCIDENT_UUID
-Supply device password via private stdin. For all commands except init supply the Keycloak client secret next unless ENVARIN_KUBERNETES_TOKEN_FILE is set.
+Supply device password via private stdin unless ENVARIN_DEVICE_PROFILE is set. For all commands except init supply the Keycloak client secret next unless ENVARIN_KUBERNETES_TOKEN_FILE is set.
 Exit codes are 0 for success or waiting, 2 for blocked, unconfigured or retry pending, and 1 for unavailable.
 $witnessUsage
 $incidentUsage''';
@@ -212,19 +212,24 @@ Future<void> main(List<String> args) async {
       ? readLabPassword(prompt)
       : stdin.readLineSync(encoding: utf8)!;
   try {
-    final password = credential('Agent device password: ');
+    final plain = MachineProtection.path == null
+        ? credential('Agent device password: ')
+        : null;
+    Future<String> unlock() =>
+        MachineProtection.unlock(args, 'agent', () => plain!);
     if (init) {
-      stdout.writeln(jsonEncode(await local(args, password)));
+      stdout.writeln(jsonEncode(await local(args, await unlock())));
       return;
     }
     final secret = Workload.serviceSecret(credential);
-    if (password.isEmpty || (secret.isEmpty && Workload.projection == null))
+    if (plain?.isEmpty == true ||
+        (secret.isEmpty && Workload.projection == null))
       throw const Rejected();
     final watch = args.first == 'watch';
     var seconds = 30;
     do {
       try {
-        final (ready, delay) = await check(args, password, secret);
+        final (ready, delay) = await check(args, await unlock(), secret);
         if (!watch) {
           exitCode = ready ? 0 : 2;
           return;

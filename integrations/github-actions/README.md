@@ -51,7 +51,7 @@ Only `ready` succeeds. Submission pins the build to GITHUB_SHA. Use a required r
 
 ## Federate a protected workflow
 
-Use `submit-oidc` with the same protected runner profile. Configure Keycloak with the GitHub issuer, the exact approved subject and the profile's issuer URL as the audience. The server checkout's `federation/README.md` describes provisioning. Grant [GitHub OIDC permission](https://docs.github.com/en/actions/reference/security/oidc) only to the trusted job. The device password remains necessary to sign encrypted schema submissions. Never supply the Keycloak client secret in this mode.
+Use `submit-oidc` with the same protected runner profile. Configure Keycloak with the GitHub issuer, the exact approved subject and the profile's issuer URL as the audience. The server checkout's `federation/README.md` describes provisioning. Grant [GitHub OIDC permission](https://docs.github.com/en/actions/reference/security/oidc) only to the trusted job. By default the device password unlocks the CI signing device. The protected runner option below omits this password. Never supply the Keycloak client secret in this mode.
 
 ```yaml
 permissions:
@@ -71,6 +71,12 @@ steps:
 ```
 
 The action requests a fresh GitHub.com token for each submission. It passes the assertion through private stdin and forwards no GitHub request credentials to the CLI. The request targets an HTTPS Actions service host and refuses redirects. The action allows push and manual dispatch events only. Enforce the repository, workflow and branch or environment through GitHub protections and the exact identity provider subject. Do not rely on the event check alone. A token request failure or rejected assertion fails the gate without a secret fallback.
+
+### Use a protected CI signing device
+
+On a dedicated trusted runner, [provision a device](../protection/README.md) with purpose `ci` and the same directory, label, issuer, API and client as the runner profile. Have the owner verify its pin and issue the CI grant. Add `"device_profile": "/etc/envarin/ci-machine.json"` to the operator-managed runner profile. In the example above remove the `ENVARIN_DEVICE_PASSWORD` environment entry entirely and keep `mode: submit-oidc`. Do not pass an empty password variable. The only CLI stdin line is the job assertion. The GitHub request token stays in the Action process.
+
+Keep the runner, checkout permissions, profile paths and helper outside untrusted contributors' control. Choose a provider that the runner can use unattended. AWS KMS requires a separately mounted STS identity. The Action requests only the Keycloak assertion.
 
 ## Verify provider rotation before deployment
 

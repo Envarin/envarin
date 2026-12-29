@@ -1,0 +1,6 @@
+FROM python:3.12-slim-bookworm
+RUN apt-get update && apt-get install -y --no-install-recommends softhsm2 swtpm tpm2-tools libtss2-tcti-swtpm0 && rm -rf /var/lib/apt/lists/*
+COPY requirements*.txt /tmp/
+RUN pip install --no-cache-dir -r /tmp/requirements-test.txt
+WORKDIR /tests
+CMD ["python", "-B", "-m", "unittest", "-v"]

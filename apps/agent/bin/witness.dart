@@ -119,11 +119,17 @@ Future<void> witnessCommand(List<String> args) async {
   String read(String prompt) => stdin.hasTerminal
       ? readLabPassword(prompt)
       : stdin.readLineSync(encoding: utf8)!;
-  final password = read('Witness device password: ');
+  final plain = MachineProtection.path == null
+      ? read('Witness device password: ')
+      : null;
   final secret = init ? null : Workload.serviceSecret(read);
   do {
     try {
-      final result = await witness(args, password, secret);
+      final result = await witness(
+        args,
+        await MachineProtection.unlock(args, 'witness', () => plain!),
+        secret,
+      );
       stdout.writeln(jsonEncode(result));
     } on Rejected {
       stderr.writeln(

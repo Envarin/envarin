@@ -2,6 +2,10 @@
 
 Use synthetic data with matching client and server builds. The workload keeps its Envarin device key for decrypting a release and signing reports. Keycloak exchanges a workload assertion for a short-lived access token. A separate Vault login issues a database credential to one process. Envarin's server receives neither the service account JWT nor the database password.
 
+## Choose the local unlock method
+
+For a passwordless device, follow [protected device provisioning](../integrations/protection/README.md) first. With `ENVARIN_DEVICE_PROFILE` configured, omit the device password in the following examples. A protected deployment uses the projected Keycloak token and empty stdin. Keep the device profile and the Vault lease profile separate.
+
 ## Configure Kubernetes
 
 Use the matching server checkout's `federation/README.md` to bind a dedicated Keycloak service client to an exact namespace and service account. Keep the existing service UUID, client ID and deployment grant. Use separate service accounts for deployment, the Agent and the audit witness.

@@ -101,3 +101,27 @@ class ActionTest(unittest.TestCase):
                 gate({**self.env,**override})
         self.assertEqual(execute.call_count,1)
         self.assertEqual(https.call_count,2)
+
+    @patch("gate.assertion", return_value="only.job.jwt")
+    @patch("gate.subprocess.run")
+    def test_passwordless(self, run, assertion):
+        profile=self.home/"ci.json"
+        data=dict(directory="/vault", label="ci", client="pipeline",
+                  issuer="https://login.invalid", api="https://api.invalid", set=str(uuid4()),
+                  environment=str(uuid4()), owner_pin="pin", device_profile="/trusted/ci-machine.json")
+        profile.write_text(json.dumps(data))
+        self.env.update(GATE_MODE="submit-oidc", GATE_PROFILE=str(profile), GATE_SCHEMA="schema.json",
+                        GITHUB_ACTIONS="true", GITHUB_EVENT_NAME="push", ACTIONS_ID_TOKEN_REQUEST_TOKEN="private")
+        run.return_value.returncode=0
+        run.return_value.stdout=json.dumps(dict(status="ready",revision="9",build=self.env["GITHUB_SHA"]))
+        self.assertEqual(gate(self.env),(0,"ready","9"))
+        self.assertEqual(run.call_args.kwargs["input"], b"only.job.jwt\n")
+        self.assertEqual(run.call_args.kwargs["env"], {
+            "ENVARIN_POC_DEVICE":str(Path(self.env["GATE_BIN"])/"envarin-device"),
+            "ENVARIN_DEVICE_PROFILE":data["device_profile"]})
+        with self.assertRaises(ValueError):
+            gate(dict(self.env, ENVARIN_DEVICE_PASSWORD="no-fallback"))
+        profile.write_text(json.dumps(dict(data,device_profile="relative")))
+        with self.assertRaises(ValueError):
+            gate(self.env)
+        assertion.assert_called_once()

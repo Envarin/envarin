@@ -25,9 +25,12 @@ def document(path):
     return json.loads(file.read_bytes())
 
 
-def execute(args, device, data=""):
+def execute(args, device, data="", *, protection=None):
+    child = {"ENVARIN_POC_DEVICE":str(device)}
+    if protection is not None:
+        child["ENVARIN_DEVICE_PROFILE"] = protection
     result = subprocess.run(args, input=data.encode(), capture_output=True, timeout=90,
-                            env={"ENVARIN_POC_DEVICE":str(device)})
+                            env=child)
     require(result.returncode in (0, 2, 3, 4))
     return result.returncode, json.loads(result.stdout)
 
@@ -53,17 +56,22 @@ def gate(env):
         require(Path(env["GATE_PROFILE"]).is_absolute())
         profile = document(env["GATE_PROFILE"])
         args = [profile[k] for k in ("directory","label","issuer","api","client","set","environment","owner_pin")]
+        options = {}
+        if "device_profile" in profile:
+            require(mode == "submit-oidc" and "ENVARIN_DEVICE_PASSWORD" not in env
+                    and Path(profile["device_profile"]).is_absolute())
+            options["protection"] = profile["device_profile"]
         if mode == "submit-oidc":
             require("ENVARIN_CLIENT_SECRET" not in env and env.get("GITHUB_ACTIONS")=="true")
             credential = assertion(env, profile["issuer"])
         else:
             credential = env["ENVARIN_CLIENT_SECRET"]
-        lines = [env["ENVARIN_DEVICE_PASSWORD"],credential]
+        lines = [credential] if options else [env["ENVARIN_DEVICE_PASSWORD"],credential]
         require(all(s and "\n" not in s and "\r" not in s for s in lines))
         command = [*cli, mode, *args, sha, env["GATE_SCHEMA"]]
         if revision:
             command.extend(["--revision", revision])
-        code, result = execute(command, device, "\n".join(lines)+"\n")
+        code, result = execute(command, device, "\n".join(lines)+"\n", **options)
         status = result["status"]
         require({"ready":0,"pending":2,"incompatible":3,"blocked":4}[status] == code)
         actual = str(result["revision"])

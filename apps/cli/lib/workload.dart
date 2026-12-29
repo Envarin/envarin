@@ -38,8 +38,11 @@ class Workload {
   static String? get projection =>
       Platform.environment['ENVARIN_KUBERNETES_TOKEN_FILE'];
 
-  static String serviceSecret(String Function(String) prompt) =>
-      projection == null ? prompt('Keycloak client secret: ') : '';
+  static String serviceSecret(String Function(String) prompt) {
+    if (projection != null) return '';
+    if (MachineProtection.path != null) throw const Rejected();
+    return prompt('Keycloak client secret: ');
+  }
 
   static Future<Connection> login(
     Uri issuer,
@@ -186,11 +189,15 @@ class Workload {
 Future<void> workloadCommand(List<String> args) async {
   if (args.length == 1 && args.first == '--help') {
     stdout.writeln(
-      'workload key DIR LABEL PUBLIC_FILE\nworkload fetch|check|run DIR LABEL ISSUER API CLIENT RELEASE RECEIPT INSTANCE [-- /absolute/program args...]\nworkload run-leased DIR LABEL ISSUER API CLIENT RELEASE RECEIPT INSTANCE PROFILE -- /absolute/program args...\nSupply device password and then client secret via private stdin. Omit the client secret for key or ENVARIN_KUBERNETES_TOKEN_FILE.',
+      'workload provision DIR LABEL (requires ENVARIN_DEVICE_PROFILE)\nworkload key DIR LABEL PUBLIC_FILE\nworkload fetch|check|run DIR LABEL ISSUER API CLIENT RELEASE RECEIPT INSTANCE [-- /absolute/program args...]\nworkload run-leased DIR LABEL ISSUER API CLIENT RELEASE RECEIPT INSTANCE PROFILE -- /absolute/program args...\nProtected workloads use ENVARIN_DEVICE_PROFILE with ENVARIN_KUBERNETES_TOKEN_FILE and no stdin. Legacy mode reads the device password and then the client secret. Omit the client secret for key or projected tokens.',
     );
     return;
   }
   try {
+    if (args case ['provision', final directory, final label]) {
+      stdout.writeln(await MachineProtection.provision(directory, label));
+      return;
+    }
     if (args.length < 4) throw const Rejected();
     String credential(String prompt) => stdin.hasTerminal
         ? readLabPassword(prompt)
@@ -198,7 +205,11 @@ Future<void> workloadCommand(List<String> args) async {
     final worker = Workload(
       Directory(args[1]),
       args[2],
-      credential('Device password: '),
+      await MachineProtection.unlock(
+        args,
+        'workload',
+        () => credential('Device password: '),
+      ),
     );
     if (args.first == 'key' && args.length == 4) {
       stdout.writeln(await worker.publicKey(args[3]));
