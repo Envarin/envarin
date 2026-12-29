@@ -2,6 +2,8 @@
 
 A customer-operated witness runs as a separate instance of the [Envarin Agent](agent-v1.md). It retains event history and signs checkpoints outside the service. It needs no configuration keys, CI grants, approval authority or deployment credentials. The verifier works without network access or a paid service. Use synthetic data with matching client and server builds. See `examples/lab/audit.md` in the server checkout for the disposable test.
 
+Before enabling [retention, legal holds or expiration](audit-retention.md), pin the owner device on each witness.
+
 ## Enroll a separate observer
 
 Build the Agent and native device as described in the [Agent guide](agent-v1.md#build-and-enroll). Use a dedicated machine, a new vault and a dedicated Keycloak service account with the API audience and only the `envarin.audit` application scope. Keep the witness's device and account secrets separate from the server and from every validator.
@@ -66,4 +68,4 @@ The service assigns contiguous positions under a project lock in the administrat
 
 The owner-supplied starting head pins a prefix. Every scan requires a new random challenge at the final position and a matching full history. The witness signs the checkpoint with Ed25519 and ML-DSA-65. The signed statement includes the project, assignment commitment, head, local observation time, challenge and prior receipt fingerprint. A fresh challenge catches replay of a cached response. A malicious service can still hide unwitnessed operations or maintain separate views until independent observers compare evidence. Signatures attest to the witness observation. They cannot establish the truth of every reported action.
 
-The prototype covers project administration events, including configuration revisions, governance, sharing, exports, releases, Agent and CI events. It excludes organization-only activity and the separate synthetic delivery-slot log. No customer plaintext or encrypted configuration packets are sent to the witness. The metadata can still be sensitive. This version scans the full stream, with a 64 MiB archive limit. It does not expire records, manage signing key rotation or implement legal holds. Protect external copies against rollback. Restoring every independent copy to an older state defeats local detection.
+The prototype covers project administration events, including configuration revisions, governance, sharing, exports, releases, Agent and CI events. It excludes organization-only activity and the separate synthetic delivery-slot log. No customer plaintext or encrypted configuration packets are sent to the witness. The metadata can still be sensitive. This version scans the full stream, with a 64 MiB archive limit. The [retention extension](audit-retention.md) covers single-environment administration rows. Signing key rotation remains open. Protect external copies against rollback. Restoring every independent copy to an older state defeats local detection.

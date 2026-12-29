@@ -16,8 +16,8 @@ pub(super) struct PublicKeys {
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Signatures {
-    ed25519: String,
-    ml_dsa_65: String,
+    pub(super) ed25519: String,
+    pub(super) ml_dsa_65: String,
 }
 
 impl DualAuthor {

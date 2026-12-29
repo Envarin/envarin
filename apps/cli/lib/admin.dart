@@ -5,6 +5,8 @@ account | organization NAME DIRECTORY | personal NAME DIRECTORY
 invite-member ORG SUBJECT | joins | join INVITE NAME DIRECTORY
 members ORG | suspend ORG MEMBERSHIP | cancel-join ORG INVITE
 audit-head PROJECT | witness-add PROJECT CLIENT SUBJECT | witness-revoke PROJECT READER
+audit-retention PROJECT ENV [DAYS] | audit-hold PROJECT ENV | audit-release PROJECT ENV HOLD_ID
+audit-expire PROJECT ENV ARCHIVE WITNESS_PIN
 projects | project ORG NAME | environments PROJECT | environment PROJECT NAME
 archive PROJECT | seed PROJECT ENVIRONMENT
 invite ENVIRONMENT SUBJECT ORG_OR_direct | invitations | accept INVITE
@@ -81,7 +83,46 @@ class Administration {
       return {'name': name, 'rootPin': result['identity']};
     }
 
+    Future<dynamic> decide(
+      String project,
+      String env,
+      String action, {
+      String arg = '-',
+      String? archive,
+      String? pin,
+    }) async {
+      final path = 'audit/$project/retention/$env';
+      final state = await api('GET', path) as Json;
+      final id = newIdentifier();
+      final signed = await proof('audit_decide', {
+        'project': project,
+        'env': env,
+        'previous': state['previous'],
+        'id': id,
+        'action': action,
+        'arg': arg,
+        if (archive != null) 'archive': File(archive).absolute.path,
+        if (pin != null) 'pin': pin,
+      });
+      final result = await api('POST', path, signed) as Json;
+      if (result['previous'] != id) throw const Rejected();
+      return {
+        ...result,
+        if (action == 'expire') 'archive': 'retained-$id.jsonl',
+      };
+    }
+
     switch (words) {
+      case ['audit-retention', final project, final env]:
+        return api('GET', 'audit/$project/retention/$env');
+      case ['audit-retention', final project, final env, final days]:
+        return decide(project, env, 'policy', arg: days);
+      case ['audit-hold', final project, final env]:
+        return decide(project, env, 'hold');
+      case ['audit-release', final project, final env, final id]:
+        return decide(project, env, 'release', arg: id);
+      case ['audit-expire', final project, final env, final archive, final pin]:
+        return decide(project, env, 'expire', archive: archive, pin: pin);
       case ['audit-head', final project]:
         return api('GET', 'audit/$project/head');
       case ['witness-add', final project, final client, final subject]:

@@ -1,9 +1,9 @@
 part of 'envarin_agent.dart';
 
 const witnessUsage =
-    '''envarin-agent witness-init DIR LABEL ISSUER API CLIENT PROJECT HEIGHT ROOT
-envarin-agent witness-once|witness-watch DIR LABEL ISSUER API CLIENT PROJECT
-envarin-agent audit-verify PROJECT ARCHIVE PIN MAX_AGE_SECONDS [PRIOR_ARCHIVE PRIOR_PIN]''';
+    '''envarin-agent witness-init DIR LABEL ISSUER API CLIENT PROJECT HEIGHT ROOT [OWNER_PIN]
+envarin-agent witness-once|witness-watch DIR LABEL ISSUER API CLIENT PROJECT [OWNER_PIN]
+envarin-agent audit-verify PROJECT ARCHIVE PIN MAX_AGE_SECONDS [PRIOR_ARCHIVE PRIOR_PIN [EXPIRATION_ID]]''';
 
 Future<Json> witness(List<String> args, String password, String? secret) async {
   final dir = Directory(args[1]);
@@ -45,7 +45,7 @@ Future<Json> witness(List<String> args, String password, String? secret) async {
             for (final row in events) {
               final line = jsonEncode(row);
               size += line.length + 1;
-              if (line.length > 2048 || size > 64 * 1024 * 1024)
+              if (line.length > 16384 || size > 64 * 1024 * 1024)
                 throw const Rejected();
               writer.writeln(line);
             }
@@ -74,6 +74,8 @@ Future<Json> witness(List<String> args, String password, String? secret) async {
                 'client': args[5],
                 'project': project,
                 'head': head,
+                if (args.length == (secret == null ? 10 : 8))
+                  'authority': args.last,
                 if (secret != null) 'pulse': pulse,
               })
           as Json;
@@ -87,7 +89,7 @@ Future<Json> witness(List<String> args, String password, String? secret) async {
 
 Future<void> witnessCommand(List<String> args) async {
   if (args.first == 'audit-verify') {
-    if (![5, 7].contains(args.length)) {
+    if (![5, 7, 8].contains(args.length)) {
       stderr.writeln(witnessUsage);
       exitCode = 64;
       return;
@@ -106,7 +108,7 @@ Future<void> witnessCommand(List<String> args) async {
   final init = args.first == 'witness-init',
       watch = args.first == 'witness-watch';
   if ((!init && !watch && args.first != 'witness-once') ||
-      args.length != (init ? 9 : 7) ||
+      !(init ? [9, 10] : [7, 8]).contains(args.length) ||
       !RegExp(
         r'^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$',
       ).hasMatch(args[6])) {

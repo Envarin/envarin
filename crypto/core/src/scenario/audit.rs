@@ -1,6 +1,8 @@
 //! Customer-side witness. The API supplies public event fields only. Rebuild
 //! every link, including the prefix already retained outside the service.
 use super::*;
+mod retention;
+pub(super) use retention::authorize;
 use sha2::{Digest, Sha256};
 use std::{
     collections::BTreeMap,
@@ -57,6 +59,8 @@ struct Statement {
     observed: u64,
     pulse: Option<String>,
     previous: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    authority: Option<String>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -100,6 +104,7 @@ impl Receipt {
 }
 
 struct Scan {
+    lifecycle: retention::History,
     revisions: BTreeMap<(String, u32), String>,
     head: Head,
     sets: BTreeMap<String, (u32, String)>,
@@ -107,7 +112,17 @@ struct Scan {
 }
 
 // Frames are fixed-length ASCII tuples. All hashed fields exclude the separator.
+#[cfg(test)]
 fn scan(project: &str, rows: &[u8], prefix: Option<&Head>) -> Result<Scan> {
+    replay(project, rows, prefix, None)
+}
+fn replay(
+    project: &str,
+    rows: &[u8],
+    prefix: Option<&Head>,
+    authority: Option<&str>,
+) -> Result<Scan> {
+    let mut lifecycle = retention::History::default();
     let mut head = Head {
         height: 0,
         root: "initial".into(),
@@ -117,8 +132,24 @@ fn scan(project: &str, rows: &[u8], prefix: Option<&Head>) -> Result<Scan> {
     let mut pulse = String::new();
     valid(uuid(project) && rows.ends_with(b"\n"))?;
     for line in rows[..rows.len() - 1].split(|b| *b == b'\n') {
+        valid(line.len() <= 16384)?;
+        let fields: Vec<String> = crate::wire::parse(line)?;
+        if fields.len() != 14 {
+            let root = lifecycle.advance(project, &head, &fields, authority)?;
+            head = Head {
+                height: head.height + 1,
+                root,
+            };
+            pulse.clear();
+            if let Some(old) = prefix
+                && head.height == old.height
+            {
+                valid(head == *old)?;
+            }
+            continue;
+        }
         valid(line.len() <= 2048)?;
-        let frame: [String; 14] = crate::wire::parse(line)?;
+        let frame: [String; 14] = fields.try_into().map_err(|_| Error::Invalid)?;
         let [
             stream,
             index,
@@ -177,6 +208,7 @@ fn scan(project: &str, rows: &[u8], prefix: Option<&Head>) -> Result<Scan> {
             height: head.height + 1,
             root: hash.iter().map(|b| format!("{b:02x}")).collect(),
         };
+        lifecycle.record(&frame, &head)?;
         if let Some(old) = prefix
             && head.height == old.height
         {
@@ -184,7 +216,9 @@ fn scan(project: &str, rows: &[u8], prefix: Option<&Head>) -> Result<Scan> {
         }
     }
     valid(prefix.is_none_or(|old| old.height > 0 && head.height >= old.height))?;
+    lifecycle.complete()?;
     Ok(Scan {
+        lifecycle,
         head,
         sets,
         pulse,
@@ -208,7 +242,12 @@ fn parse(data: &[u8], project: &str, pin: &str) -> Result<(Receipt, Scan)> {
         .ok_or(Error::Invalid)?;
     let receipt: Receipt = crate::wire::parse(&data[..split])?;
     receipt.check(project, pin)?;
-    let history = scan(project, &data[split + 1..], None)?;
+    let history = replay(
+        project,
+        &data[split + 1..],
+        None,
+        receipt.body.authority.as_deref(),
+    )?;
     valid(
         history.head == receipt.body.head
             && history.pulse != "-"
@@ -245,6 +284,7 @@ fn save(dir: &Path, path: &Path, receipt: &Receipt, rows: &[u8], replace: bool) 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Request {
+    authority: Option<String>,
     op: String,
     issuer: String,
     api: String,
@@ -255,6 +295,7 @@ struct Request {
 }
 pub(super) fn witness(h: &project::Holder, dir: &Path, label: &str, input: &[u8]) -> Result<Value> {
     let Request {
+        mut authority,
         op,
         issuer,
         api,
@@ -265,6 +306,9 @@ pub(super) fn witness(h: &project::Holder, dir: &Path, label: &str, input: &[u8]
     } = crate::wire::parse(input)?;
     valid(uuid(&project) && head.height > 0 && hex(&head.root))?;
     let pin = fingerprint(&(h.0.public(), h.1.public()))?;
+    if let Some(owner) = &authority {
+        valid(owner != &pin && decode(owner)?.len() == 32)?;
+    }
     let assignment = fingerprint(&(PROFILE, &issuer, &api, &client, &project, &pin))?;
     let name = format!("audit-{label}-{project}.jsonl");
     let path = dir.join(&name);
@@ -291,9 +335,13 @@ pub(super) fn witness(h: &project::Holder, dir: &Path, label: &str, input: &[u8]
                 && old.body.observed <= observed
                 && head.height > old.body.head.height,
         )?;
+        if let Some(owner) = &old.body.authority {
+            valid(authority.as_ref().is_none_or(|a| a == owner))?;
+            authority = Some(owner.clone());
+        }
         previous = Some(fingerprint(&old)?);
         rows = load(&dir.join(format!(".feed-{nonce}")))?;
-        let verified = scan(&project, &rows, Some(&old.body.head))?;
+        let verified = replay(&project, &rows, Some(&old.body.head), authority.as_deref())?;
         valid(verified.head == head && verified.pulse == *nonce)?;
     }
     let receipt = Receipt::issue(
@@ -305,6 +353,7 @@ pub(super) fn witness(h: &project::Holder, dir: &Path, label: &str, input: &[u8]
             observed,
             pulse,
             previous,
+            authority,
         },
     )?;
     save(dir, &path, &receipt, &rows, !init)?;
@@ -321,19 +370,24 @@ fn age(receipt: &Receipt) -> Result<u64> {
 }
 
 fn verify(args: &[String]) -> Result<Value> {
-    valid(matches!(args.len(), 4 | 6))?;
+    valid(matches!(args.len(), 4 | 6 | 7))?;
     let (project, file, pin) = (&args[0], &args[1], &args[2]);
     let limit = args[3].parse::<u64>().map_err(|_| Error::Invalid)?;
     valid(limit > 0)?;
     let data = load(Path::new(file))?;
     let (receipt, history) = parse(&data, project, pin)?;
-    if args.len() == 6 {
+    if args.len() >= 6 {
         let other = load(Path::new(&args[4]))?;
         // An independently retained first line suffices as a signed anchor.
         // Never accept the initial, unobserved bootstrap statement as one.
         let old = if other.strip_suffix(b"\n").unwrap_or(&other).contains(&b'\n') {
-            parse(&other, project, &args[5])?.0
+            let (old, archive) = parse(&other, project, &args[5])?;
+            if args.len() == 7 {
+                history.lifecycle.check_archive(&args[6], &old, &archive)?;
+            }
+            old
         } else {
+            valid(args.len() == 6)?;
             let detached: Receipt = crate::wire::parse(&other)?;
             detached.check(project, &args[5])?;
             valid(
@@ -347,12 +401,19 @@ fn verify(args: &[String]) -> Result<Value> {
             .iter()
             .position(|b| *b == b'\n')
             .ok_or(Error::Invalid)?;
-        scan(project, &data[split + 1..], Some(&old.body.head))?;
+        replay(
+            project,
+            &data[split + 1..],
+            Some(&old.body.head),
+            receipt.body.authority.as_deref(),
+        )?;
     }
     let elapsed = age(&receipt)?;
     Ok(
         json!({"status":if elapsed>limit {"overdue"}else{"verified"},"head":history.head,
-        "ageSeconds":elapsed,"observed":receipt.body.observed,"receipt":fingerprint(&receipt)?}),
+        "verifiedSegment":args.get(6),"authorizedExpirations":history.lifecycle.expired,"segments":history.lifecycle.segments,
+        "coverage":if history.lifecycle.expired==0 {"full"} else {"commitments-only-for-expired"},
+        "owner":receipt.body.authority,"ageSeconds":elapsed,"observed":receipt.body.observed,"receipt":fingerprint(&receipt)?}),
     )
 }
 
@@ -402,7 +463,12 @@ impl Guard {
                 .iter()
                 .position(|b| *b == b'\n')
                 .ok_or(Error::Invalid)?;
-            scan(project, &data[split + 1..], Some(prefix))?;
+            replay(
+                project,
+                &data[split + 1..],
+                Some(prefix),
+                receipt.body.authority.as_deref(),
+            )?;
         }
         let current = view.sets.get(set).ok_or(Error::Invalid)?;
         valid(
@@ -475,6 +541,7 @@ mod tests {
                     observed: now()? - delay,
                     pulse: Some(history.pulse),
                     previous: None,
+                    authority: None,
                 },
             )?;
             let path = dir.0.join(name);

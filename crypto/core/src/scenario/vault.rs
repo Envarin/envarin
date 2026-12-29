@@ -477,6 +477,9 @@ impl Session {
                 }
                 return project::agent_request(&project, &self.dir, &self.label, input);
             }
+            if crate::wire::parse::<Value>(input)?["op"] == "audit_decide" {
+                return audit::authorize(&project, &self.dir, input);
+            }
             return project.request(input, &state.root);
         }
         if let Some(member) = self.member.take() {
