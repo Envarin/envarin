@@ -28,12 +28,12 @@ fn now() -> Result<u64> {
         .map_err(|_| Error::Invalid)?
         .as_secs())
 }
-fn hex(s: &str) -> bool {
+pub(super) fn hex(s: &str) -> bool {
     s.len() == 64
         && s.bytes()
             .all(|b| b.is_ascii_digit() || matches!(b, b'a'..=b'f'))
 }
-fn uuid(s: &str) -> bool {
+pub(super) fn uuid(s: &str) -> bool {
     s.len() == 36
         && s.bytes().enumerate().all(|(i, b)| {
             if matches!(i, 8 | 13 | 18 | 23) {

@@ -6,6 +6,20 @@ fn main() -> std::io::Result<()> {
     let mut args = std::env::args().skip(1);
     let kind = args.next().unwrap_or_default();
     #[cfg(unix)]
+    if kind == "backup" {
+        if envarin_core::scenario::vault::backup::run(
+            &args.collect::<Vec<_>>(),
+            &mut io::stdin().lock(),
+            &mut io::stdout().lock(),
+        )
+        .is_err()
+        {
+            eprintln!("Backup verification or vault operation failed.");
+            std::process::exit(2);
+        }
+        return Ok(());
+    }
+    #[cfg(unix)]
     if kind == "audit-verify" {
         let (output, code) =
             envarin_core::scenario::audit::verify_command(&args.collect::<Vec<_>>());

@@ -1,5 +1,6 @@
 //! Unix-only local vault for synthetic identities. Root and device secrets are
 //! independently encrypted. The signed directory contains public metadata.
+pub mod backup;
 use super::*;
 use aes_gcm::{
     Aes256Gcm, KeyInit,
