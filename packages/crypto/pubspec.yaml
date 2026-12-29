@@ -1,0 +1,7 @@
+name: envarin_crypto
+description: Shared Dart entry point for the synthetic Envarin encryption experiment.
+publish_to: none
+environment:
+  sdk: ^3.10.0
+dependencies:
+  ffi: ^2.2.0

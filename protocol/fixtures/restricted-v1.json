@@ -1,0 +1,14 @@
+{
+  "project": "demo-01",
+  "records": [
+    {"environment":"staging",    "entry":"a", "revision":1, "name":"DEMO_QUEUE_TOKEN", "value":"sample-stage-a"},
+    {"environment":"production", "entry":"a", "revision":1, "name":"DEMO_QUEUE_TOKEN", "value":"sample-old-a"},
+    {"environment":"production", "entry":"a", "revision":2, "name":"DEMO_QUEUE_TOKEN", "value":"sample-current-a"},
+    {"environment":"production", "entry":"b", "revision":1, "name":"DEMO_OTHER_TOKEN", "value":"sample-other-b"}
+  ],
+  "expected": {
+    "deployment": {"environment":"production","entry":"a","revision":2},
+    "compare_against": {"environment":"staging","entry":"a","revision":1},
+    "comparison": "different"
+  }
+}

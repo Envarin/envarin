@@ -1,0 +1,17 @@
+name: envarin_lab
+description: Synthetic native and web proof of concept for Envarin.
+publish_to: none
+version: 0.1.0+1
+environment:
+  sdk: ^3.10.0
+dependencies:
+  flutter:
+    sdk: flutter
+  envarin_crypto:
+    path: ../../packages/crypto
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  http: ^1.6.0
+flutter:
+  uses-material-design: true

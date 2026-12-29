@@ -1,0 +1,8 @@
+name: envarin_cli
+description: Envarin synthetic encryption proof of concept.
+publish_to: none
+environment:
+  sdk: ^3.10.0
+dependencies:
+  envarin_crypto:
+    path: ../../packages/crypto

@@ -1,13 +1,88 @@
 # Envarin clients and protocol
 
-This monorepo will hold the Flutter web and desktop app, Dart CLI, shared SDK, encryption bindings and public interoperability contracts for Envarin.
+This repository contains a runnable **encryption proof of concept**. The Rust engine runs through a shared Dart API in a CLI and a Flutter app. The demos create fresh keys. The native identity CLI can also keep encrypted keys across runs. **Never use actual credentials or customer data.** The cross-platform demo compiles its [synthetic fixture](protocol/fixtures/restricted-v1.json) into the binaries. The independent-device scenario generates sample values inside the participating processes.
+
+## Run the CLI
+
+From the repository root with Rustup, a native compiler and Dart installed, run the following command on macOS or Linux.
+
+```sh
+./scripts/demo.sh
+```
+
+The owner invites a second client without encrypting the revision again. The deployment should verify production entry `a` at revision 2. Staging, the previous revision and entry `b` should remain inaccessible. A separate developer key opens only the answer to a predefined comparison.
+
+- `./scripts/demo.sh --json` prints the verification report.
+- `./scripts/demo.sh --store` prints the randomized signed store. Inspect it for routing metadata and encrypted fields. The keys disappear at process exit, so the file cannot be reopened later.
+
+The script builds Rust in release mode, resolves the locked Dart packages and sets `ENVARIN_POC_LIBRARY` for the process. The first run downloads dependencies. No backend or account is required.
+
+## Simulate a supplier deployment
+
+Run the native [independent-device scenario](protocol/independent-devices.md) on macOS or Linux with the same CLI prerequisites.
+
+```sh
+./scripts/scenario.sh
+./scripts/scenario.sh --json
+```
+
+This starts separate devices for the owner, supplier writer, approver, developer, deployment workload and owner recovery custodian. Check that the deployment gets exactly one production entry, the developer receives only a comparison and the recovery device can still open the data when the supplier and primary owner go offline. The native workflow requires both Ed25519 and ML-DSA-65 signatures. Two independent three-of-five runs compare ordinary reconstruction on a new device with release to a pre-enrolled standby. Only the latter keeps the data key encrypted through reconstruction. Its temporary encrypted vault is reopened after a process restart and removed when the scenario finishes.
+
+## Manage a local test identity
+
+Run `./scripts/identity.sh --help` for the native commands. The [recovery and identity guide](protocol/recovery-and-identity.md) covers enrollment, separate passwords, local revocation and the consequences of losing a standby. Use an isolated directory and synthetic credentials.
+
+## Try the Flutter lab
+
+On a Mac with Xcode and Flutter installed, build the local app for the host CPU. The build script verifies the local signature and runs the packaged app’s self-test. Open **Envarin Lab** and select **Run experiment**.
+
+```sh
+./scripts/macos.sh
+open "apps/flutter/build/macos/Build/Products/Release/Envarin Lab.app"
+```
+
+For the browser, build the Rust module first. The script installs the matching wasm-bindgen CLI under the ignored `.poc/` directory on first use. Rebuild the module whenever the Rust code or fixture changes.
+
+```sh
+rustup target add wasm32-unknown-unknown --toolchain 1.95.0
+./scripts/web.sh
+cd apps/flutter
+flutter pub get --enforce-lockfile
+flutter build web --no-pub --no-web-resources-cdn
+python3 -m http.server 8080 --bind 127.0.0.1 --directory build/web
+```
+
+Open [the local lab](http://127.0.0.1:8080/) and stop the server with Ctrl+C when finished.
+
+## Reproduce the checks
+
+Run these commands from the repository root. The matrix requires the Wasm target above, Flutter, Chrome and Python 3. It builds both libraries and starts an ephemeral loopback test broker. The three peers are the Dart VM, Flutter's native test shell and Flutter in Chrome.
+
+```sh
+cargo fmt --all --check
+cargo clippy --locked --all-targets -- -D warnings
+cargo test --locked --release
+python3 scripts/matrix.py
+```
+
+To include the [independent transcript checks](protocol/wire.md), run `./scripts/verify.sh` in place of the matrix command. It also checks a frozen vector and a live standby exchange. Run `python3 verify/identity_cli.py` for a terminal test with temporary passwords.
+
+For the native UI test after the matrix, set the library path as below. On Linux change `.dylib` to `.so`.
+
+```sh
+export ENVARIN_POC_LIBRARY="$PWD/target/release/libenvarin_bridge.dylib"
+cd apps/flutter
+flutter analyze --no-pub
+flutter test --no-pub test/lab_test.dart
+```
+
+See the [experiment record](protocol/README.md) for what passed, the trust assumptions and remaining work. Builds are independent of private repositories.
 
 | Directory | Responsibility |
 |---|---|
-| `apps/flutter/`, `apps/cli/` | User interfaces and command-line entry points |
-| `packages/` | Shared Dart packages, including the platform-independent encryption API in `packages/crypto/` |
-| `crypto/` | Native and WebAssembly bridge to the selected library |
-| `protocol/` | Versioned wire formats, OpenAPI definitions and synthetic test vectors |
-| `integrations/`, `verify/` | Framework integrations, deployment adapters and independent verification tools |
-
-The workspace is at the planning stage. No provider or protocol is selected yet. Use fabricated test data only. Keep builds independent of private repositories.
+| `apps/cli/`, `apps/flutter/` | Command line and Flutter lab |
+| `packages/crypto/` | Shared Dart experiment API, native FFI and browser adapters |
+| `crypto/core/`, `crypto/bridge/` | Rust engine and transport bindings |
+| `protocol/` | Synthetic inputs, expected results and compatibility notes |
+| `verify/` | Independent transcript and interactive CLI checks |
+| `integrations/` | Reserved for framework adapters |

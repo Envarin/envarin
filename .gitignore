@@ -8,3 +8,9 @@
 .pub-cache/
 .flutter-plugins-dependencies
 build/
+/target/
+.poc/
+apps/flutter/web/pkg/
+
+*.vault
+__pycache__/

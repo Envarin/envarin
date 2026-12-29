@@ -1,0 +1,323 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:envarin:poc:standby-v1",
+  "title": "Machine recovery transcript",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "roster",
+    "archive",
+    "permit",
+    "votes"
+  ],
+  "properties": {
+    "roster": {
+      "$ref": "#/$defs/roster"
+    },
+    "archive": {
+      "$ref": "#/$defs/archive"
+    },
+    "permit": {
+      "$ref": "#/$defs/permit"
+    },
+    "votes": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/vote"
+      },
+      "minItems": 3,
+      "maxItems": 5
+    }
+  },
+  "$defs": {
+    "content": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "nonce",
+        "ciphertext"
+      ],
+      "properties": {
+        "nonce": {
+          "type": "array",
+          "items": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 255
+          },
+          "minItems": 12,
+          "maxItems": 12
+        },
+        "ciphertext": {
+          "type": "string",
+          "contentEncoding": "base64",
+          "pattern": "^[a-zA-Z0-9+/]+={0,2}$"
+        }
+      }
+    },
+    "keys": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "ed25519",
+        "ml_dsa_65"
+      ],
+      "properties": {
+        "ed25519": {
+          "type": "string",
+          "contentEncoding": "base64",
+          "pattern": "^[a-zA-Z0-9+/]+={0,2}$",
+          "x-byteLength": 32
+        },
+        "ml_dsa_65": {
+          "type": "string",
+          "contentEncoding": "base64",
+          "pattern": "^[a-zA-Z0-9+/]+={0,2}$",
+          "x-byteLength": 1952
+        }
+      }
+    },
+    "signatures": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "ed25519",
+        "ml_dsa_65"
+      ],
+      "properties": {
+        "ed25519": {
+          "type": "string",
+          "contentEncoding": "base64",
+          "pattern": "^[a-zA-Z0-9+/]+={0,2}$",
+          "x-byteLength": 64
+        },
+        "ml_dsa_65": {
+          "type": "string",
+          "contentEncoding": "base64",
+          "pattern": "^[a-zA-Z0-9+/]+={0,2}$",
+          "x-byteLength": 3309
+        }
+      }
+    },
+    "contact": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "signing",
+        "encryption"
+      ],
+      "properties": {
+        "signing": {
+          "$ref": "#/$defs/keys"
+        },
+        "encryption": {
+          "type": "string",
+          "contentEncoding": "base64",
+          "pattern": "^[a-zA-Z0-9+/]+={0,2}$",
+          "x-byteLength": 1216
+        }
+      }
+    },
+    "roster": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "issuer",
+        "dealer",
+        "workload",
+        "custodians"
+      ],
+      "properties": {
+        "issuer": {
+          "$ref": "#/$defs/contact"
+        },
+        "dealer": {
+          "$ref": "#/$defs/contact"
+        },
+        "workload": {
+          "$ref": "#/$defs/contact"
+        },
+        "custodians": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/contact"
+          },
+          "minItems": 5,
+          "maxItems": 5
+        }
+      }
+    },
+    "fragment": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "encapsulation",
+        "ciphertext"
+      ],
+      "properties": {
+        "encapsulation": {
+          "type": "string",
+          "contentEncoding": "base64",
+          "pattern": "^[a-zA-Z0-9+/]+={0,2}$",
+          "x-byteLength": 1120
+        },
+        "ciphertext": {
+          "type": "string",
+          "contentEncoding": "base64",
+          "pattern": "^[a-zA-Z0-9+/]+={0,2}$"
+        }
+      }
+    },
+    "backup": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "suite",
+        "scope",
+        "roster",
+        "content",
+        "deposits"
+      ],
+      "properties": {
+        "suite": {
+          "const": "envarin.poc/standby-v1/xwing-aes256gcm-ed25519-mldsa65"
+        },
+        "scope": {
+          "const": "demo-01/production/a/2/value/epoch-1"
+        },
+        "roster": {
+          "type": "string",
+          "contentEncoding": "base64",
+          "pattern": "^[a-zA-Z0-9+/]+={0,2}$",
+          "x-byteLength": 32
+        },
+        "content": {
+          "$ref": "#/$defs/content"
+        },
+        "deposits": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/fragment"
+          },
+          "minItems": 5,
+          "maxItems": 5
+        }
+      }
+    },
+    "archive": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "backup",
+        "signature"
+      ],
+      "properties": {
+        "backup": {
+          "$ref": "#/$defs/backup"
+        },
+        "signature": {
+          "$ref": "#/$defs/signatures"
+        }
+      }
+    },
+    "claim": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "archive",
+        "nonce",
+        "signature"
+      ],
+      "properties": {
+        "archive": {
+          "type": "string",
+          "contentEncoding": "base64",
+          "pattern": "^[a-zA-Z0-9+/]+={0,2}$",
+          "x-byteLength": 32
+        },
+        "nonce": {
+          "type": "string",
+          "contentEncoding": "base64",
+          "pattern": "^[a-zA-Z0-9+/]+={0,2}$",
+          "x-byteLength": 32
+        },
+        "signature": {
+          "$ref": "#/$defs/signatures"
+        }
+      }
+    },
+    "order": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "claim",
+        "operation",
+        "issued",
+        "expires",
+        "active"
+      ],
+      "properties": {
+        "claim": {
+          "$ref": "#/$defs/claim"
+        },
+        "operation": {
+          "const": "restore-to-standby"
+        },
+        "issued": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "expires": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "active": {
+          "type": "array",
+          "items": {
+            "type": "boolean"
+          },
+          "minItems": 5,
+          "maxItems": 5
+        }
+      }
+    },
+    "permit": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "order",
+        "signature"
+      ],
+      "properties": {
+        "order": {
+          "$ref": "#/$defs/order"
+        },
+        "signature": {
+          "$ref": "#/$defs/signatures"
+        }
+      }
+    },
+    "vote": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "slot",
+        "envelope",
+        "signature"
+      ],
+      "properties": {
+        "slot": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 4
+        },
+        "envelope": {
+          "$ref": "#/$defs/fragment"
+        },
+        "signature": {
+          "$ref": "#/$defs/signatures"
+        }
+      }
+    }
+  }
+}
