@@ -2,6 +2,7 @@
 //! independently encrypted. The signed directory contains public metadata.
 pub mod backup;
 pub mod incident;
+mod review;
 use super::*;
 use aes_gcm::{
     Aes256Gcm, KeyInit,
@@ -470,20 +471,19 @@ impl Session {
             return Err(Error::Stale);
         }
         if let Some(project) = self.project.take() {
+            let request = crate::wire::parse::<Value>(input)?;
+            let op = request["op"].as_str();
             if agent {
-                if matches!(
-                    crate::wire::parse::<Value>(input)?["op"].as_str(),
-                    Some("witness_init" | "witness_scan")
-                ) {
+                if matches!(op, Some("witness_init" | "witness_scan")) {
                     return audit::witness(&project, &self.dir, &self.label, input);
                 }
                 return project::agent_request(&project, &self.dir, &self.label, input);
             }
-            if crate::wire::parse::<Value>(input)?["op"] == "incident_sign" {
-                return incident::sign(&project, input);
-            }
-            if crate::wire::parse::<Value>(input)?["op"] == "audit_decide" {
-                return audit::authorize(&project, &self.dir, input);
+            match op {
+                Some("access_review") => return review::sign(&project, input),
+                Some("incident_sign") => return incident::sign(&project, input),
+                Some("audit_decide") => return audit::authorize(&project, &self.dir, input),
+                _ => {}
             }
             return project.request(input, &state.root);
         }

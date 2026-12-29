@@ -17,6 +17,10 @@ The owner invites a second client without encrypting the revision again. The dep
 
 The script builds Rust in release mode, resolves the locked Dart packages and sets `ENVARIN_POC_LIBRARY` for the process. The first run downloads dependencies. No backend or account is required.
 
+## Review access
+
+Use the [access review walkthrough](protocol/access-reviews.md) to set separate schedules for users, suppliers and service accounts, sign decisions and retire overdue grants.
+
 ## Simulate a supplier deployment
 
 Run the native [independent-device scenario](protocol/independent-devices.md) on macOS or Linux with the same CLI prerequisites.

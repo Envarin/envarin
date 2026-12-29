@@ -7,6 +7,10 @@ members ORG | suspend ORG MEMBERSHIP | cancel-join ORG INVITE
 audit-head PROJECT | witness-add PROJECT CLIENT SUBJECT | witness-revoke PROJECT READER
 audit-retention PROJECT ENV [DAYS] | audit-hold PROJECT ENV | audit-release PROJECT ENV HOLD_ID
 audit-expire PROJECT ENV ARCHIVE WITNESS_PIN
+access-reviews ENV | review-history ENV [AFTER_ORDINAL] | review-sweep ENV
+review-schedule ENV CATEGORY MODE INTERVAL_SECONDS GRACE_SECONDS REASON_UUID
+recertify ENV CATEGORY TARGET confirm|suspend|reinstate STAMP REASON_UUID
+Categories are user, organization and service. Modes are advisory, mandatory and enforced.
 projects | project ORG NAME | environments PROJECT | environment PROJECT NAME
 archive PROJECT | seed PROJECT ENVIRONMENT
 invite ENVIRONMENT SUBJECT ORG_OR_direct | invitations | accept INVITE
@@ -112,7 +116,101 @@ class Administration {
       };
     }
 
+    Future<List<Json>> reviewQueue(String env) async {
+      final rows = (await api('GET', 'access-reviews/$env') as List)
+          .cast<Json>();
+      for (final row in rows) {
+        final raw = row['snapshot'] as String;
+        if (sha256.convert(utf8.encode(raw)).toString() != row['stamp']) {
+          throw const Rejected();
+        }
+        final snapshot = jsonDecode(raw) as Json;
+        for (final field in [
+          'category',
+          'target',
+          'mode',
+          'period_seconds',
+          'grace_seconds',
+        ]) {
+          if (snapshot[field] != row[field]) throw const Rejected();
+        }
+        if (snapshot['environment'] != env) throw const Rejected();
+        row['snapshot'] = snapshot;
+      }
+      return rows;
+    }
+
+    Future<dynamic> review(
+      String env,
+      String category,
+      String target,
+      String action,
+      String stamp,
+      String reason, {
+      String mode = '-',
+      String period = '-',
+      String grace = '-',
+    }) async {
+      final id = newIdentifier();
+      final signed = await proof('access_review', {
+        'env': env,
+        'category': category,
+        'target': target,
+        'action': action,
+        'stamp': stamp,
+        'reason': reason,
+        'id': id,
+        'mode': mode,
+        'period': period,
+        'grace': grace,
+      });
+      final result = await api('POST', 'access-reviews/$env', signed) as Json;
+      if (result['id'] != id) throw const Rejected();
+      return result;
+    }
+
     switch (words) {
+      case ['access-reviews', final env]:
+        return reviewQueue(env);
+      case ['review-history', final env, ...final args] when args.length <= 1:
+        final after = args.isEmpty ? 0 : int.parse(args.single);
+        return api('GET', 'access-reviews/$env/history/$after');
+      case ['review-sweep', final env]:
+        return api('POST', 'access-reviews/$env/sweep');
+      case [
+        'review-schedule',
+        final env,
+        final category,
+        final mode,
+        final period,
+        final grace,
+        final reason,
+      ]:
+        final queue = await reviewQueue(env);
+        final policy = queue.singleWhere(
+          (r) => r['category'] == category && r['target'] == '-',
+        );
+        return review(
+          env,
+          category,
+          '-',
+          'schedule',
+          policy['stamp'],
+          reason,
+          mode: mode,
+          period: period,
+          grace: grace,
+        );
+      case [
+        'recertify',
+        final env,
+        final category,
+        final target,
+        final action,
+        final stamp,
+        final reason,
+      ]:
+        return review(env, category, target, action, stamp, reason);
       case ['audit-retention', final project, final env]:
         return api('GET', 'audit/$project/retention/$env');
       case ['audit-retention', final project, final env, final days]:

@@ -76,7 +76,9 @@ impl History {
     pub(super) fn record(&mut self, frame: &[String; 14], head: &Head) -> Result<()> {
         if frame[5] == "witness-pulse" {
             self.pulses.insert(head.height, head.root.clone());
-        } else if frame[7] != "-" && frame[5] != "config-revision" {
+        } else if frame[7] != "-"
+            && !matches!(frame[5].as_str(), "config-revision" | "access-review")
+        {
             self.live.push(Leaf {
                 env: frame[7].clone(),
                 micros: number(&frame[3])?,
