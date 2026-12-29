@@ -22,6 +22,7 @@ Inheritance follows subsequent base changes. The owner sees unset and excluded e
 | `config.read` | Read configuration names and values |
 | `secret.name` | Read secret names, IDs and origins |
 | `secret.read` | Read secret names, IDs, origins and values |
+| `export` | Create or compare a complete [deployment file](deployment-v1.md). Requires both `config.read` and `secret.read` |
 | `config.write` | Propose an environment override for an existing configuration ID |
 | `secret.write` | Propose an environment override for an existing secret ID |
 

@@ -8,9 +8,11 @@ import 'package:envarin_crypto/envarin_crypto.dart' show Json;
 import 'package:envarin_crypto/scenario.dart';
 
 import 'identity.dart';
+import 'exports.dart';
 
 part 'admin.dart';
 part 'configuration.dart';
+part 'workload.dart';
 
 const _client = 'envarin-cli';
 String _encode(List<int> data) => base64UrlEncode(data).replaceAll('=', '');

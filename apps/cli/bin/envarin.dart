@@ -6,6 +6,10 @@ import 'package:envarin_cli/connect.dart';
 import 'package:envarin_crypto/envarin_crypto.dart';
 
 Future<void> main(List<String> args) async {
+  if (args.isNotEmpty && args.first == 'workload') {
+    await workloadCommand(args.sublist(1));
+    return;
+  }
   if (args.isNotEmpty && args.first == 'connect') {
     await connect(args.skip(1).toList());
     return;

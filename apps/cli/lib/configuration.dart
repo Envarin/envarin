@@ -11,7 +11,13 @@ read-set SET INVITE CODE [--reveal]
 propose SET INVITE CODE config|secret ENTRY
 pending SET | inspect SET PROPOSAL CODE [--reveal]
 apply SET REV PROPOSAL CODE | reject SET PROPOSAL
-RIGHTS is a comma-separated selection of config.read,config.write,secret.name,secret.read,secret.write.
+RIGHTS is a comma-separated selection of config.read,config.write,export,secret.name,secret.read,secret.write.
+export SET REV ENV FORMAT FILE | verify-file SET REV ENV FORMAT FILE | exports SET
+export-grant SET REV INVITE CODE FORMAT FILE | verify-grant SET REV INVITE CODE FORMAT FILE
+Formats: shell dotenv docker pod ansible json. Plaintext exports require a new file.
+A recipient needs config.read,export,secret.read to export or verify a file.
+publish SET REV ENV TARGET CLIENT SUBJECT PIN PUBLIC_FILE
+releases SET | withdraw SET RELEASE | reports SET RELEASE RECEIPT
 Use the UUID of an environment or the literal base. Refresh shares after each edit.
 ''';
 
@@ -95,7 +101,145 @@ extension Configuration on Administration {
       return api('PUT', 'sets/$set', packet);
     }
 
+    Future<Json> deploy(String action, Json request) => local('deploy', {
+      'request': {'action': action, ...request},
+    });
+
     switch (words) {
+      case [final action, final set, final rev, ...final args]
+          when (['export', 'verify-file'].contains(action) &&
+                  args.length == 3) ||
+              (['export-grant', 'verify-grant'].contains(action) &&
+                  args.length == 4):
+        final verify = action.startsWith('verify');
+        if (!verify)
+          stderr.writeln(
+            'Warning: exported plaintext leaves Envarin protection. Use a private directory.',
+          );
+        final Json snapshot;
+        final String env;
+        final String source;
+        if (args.length == 3) {
+          final doc = await head(set, expected: rev);
+          await environment(doc, args.first);
+          env = args.first;
+          source = 'owner';
+          snapshot = await deploy('snapshot', {
+            'head': doc,
+            'environment': args.first,
+          });
+        } else {
+          final invite = args.first;
+          final view = await api('GET', 'sets/$set/grants/$invite/export');
+          final binding = await access(invite, args[1]);
+          env = binding['record']['binding'][1];
+          source = invite;
+          snapshot = await local('export', {
+            'set': set,
+            'revision': int.parse(rev),
+            'access': binding,
+            'view': view,
+          });
+        }
+        final format = args[args.length - 2];
+        final content = renderExport(
+          (snapshot['values'] as Map).cast<String, String>(),
+          format,
+        );
+        if (verify)
+          return {
+            'revision': rev,
+            'measurement': 'file',
+            'result': await matchesFile(args.last, content)
+                ? 'match'
+                : 'mismatch',
+          };
+        await savePrivate(args.last, content);
+        // The local file already exists even if the audit acknowledgment is lost.
+        var acknowledged = false;
+        try {
+          await api('POST', 'sets/$set/exports/$rev/$env/$format/$source');
+          acknowledged = true;
+        } on Object {
+          stderr.writeln('File created. Export acknowledgment unavailable.');
+        }
+        return {
+          'revision': rev,
+          'exported': format,
+          'acknowledged': acknowledged,
+        };
+      case ['exports', final set]:
+        return api('GET', 'sets/$set/exports');
+      case [
+        'publish',
+        final set,
+        final rev,
+        final env,
+        final target,
+        final client,
+        final subject,
+        final pin,
+        final file,
+      ]:
+        final doc = await head(set, expected: rev);
+        await environment(doc, env);
+        final publicFile = File(file);
+        if (await publicFile.length() > 8192) throw const Rejected();
+        final key = jsonDecode(await publicFile.readAsString()) as Json;
+        final id = _identifier();
+        final sealed = await deploy('publish', {
+          'head': doc,
+          'environment': env,
+          'target': target,
+          'client': client,
+          'subject': subject,
+          'id': id,
+          'expected': pin,
+          'workload': key,
+        });
+        final response = await api('POST', 'releases/sets/$set', {
+          'workload': key,
+          'packet': sealed['packet'],
+        });
+        if (response['receipt'] != sealed['receipt'] ||
+            response['release'] != id)
+          throw const Rejected();
+        return {
+          'release': id,
+          'receipt': sealed['receipt'],
+          'revision': rev,
+          'target': target,
+          'environment': env,
+        };
+      case ['releases', final set]:
+        return api('GET', 'releases/sets/$set');
+      case ['withdraw', final set, final id]:
+        return api('DELETE', 'releases/sets/$set/$id');
+      case ['reports', final set, final id, final receipt]:
+        final record = await api('GET', 'releases/sets/$set/$id');
+        final data = await deploy('evidence', {
+          'id': id,
+          'set': set,
+          'receipt': receipt,
+          'release': record['release'],
+          'reports': record['reports'],
+        });
+        final now = DateTime.now().millisecondsSinceEpoch ~/ 1000;
+        for (final row in data['observations']) {
+          final age = now - int.parse(row['observed']);
+          final success = row.remove('success') as bool;
+          row['status'] = record['current'] != true || age > 300 || age < -5
+              ? 'stale'
+              : row['mode'] == 'exit'
+              ? (success ? 'succeeded' : 'failed')
+              : (success ? 'match' : 'mismatch');
+        }
+        return {
+          ...data,
+          'current': record['current'],
+          'evidence': data['observations'].isEmpty ? 'unavailable' : 'reported',
+        };
+
       case ['set-new', final project]:
         final set = _identifier();
         final packet = await local('new', {

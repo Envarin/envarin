@@ -6,6 +6,10 @@ fn main() -> std::io::Result<()> {
     let mut args = std::env::args().skip(1);
     let kind = args.next().unwrap_or_default();
     let role = args.next().unwrap_or_default();
+    #[cfg(unix)]
+    if kind == "save-export" {
+        return save_export(std::path::Path::new(&role));
+    }
     let mut input = io::stdin().lock();
     let mut peer: Box<Handler> = match kind.as_str() {
         #[cfg(unix)]
@@ -85,4 +89,34 @@ fn storage(
         Some("get") => store.get(key).cloned().ok_or(Error::Invalid),
         _ => Err(Error::Invalid),
     }
+}
+
+// Publish a fully rendered export without ever replacing an existing path.
+// The private temporary file and destination are on the same filesystem.
+#[cfg(unix)]
+fn save_export(destination: &std::path::Path) -> std::io::Result<()> {
+    use std::{
+        fs,
+        io::{self, Read, Write},
+        os::unix::fs::OpenOptionsExt,
+    };
+    use zeroize::Zeroizing;
+    let mut input = Zeroizing::new(Vec::new());
+    io::stdin().take(1024 * 1024).read_to_end(&mut input)?;
+    let data = Zeroizing::new(serde_json::from_slice::<String>(&input)?);
+    let mut nonce = [0u8; 16];
+    getrandom::fill(&mut nonce).map_err(|_| io::Error::other("entropy"))?;
+    let tmp = destination.with_file_name(format!(".envarin-{:032x}", u128::from_le_bytes(nonce)));
+    let mut file = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&tmp)?;
+    let result = (|| {
+        file.write_all(data.as_bytes())?;
+        file.sync_all()?;
+        fs::hard_link(&tmp, destination)
+    })();
+    fs::remove_file(tmp)?;
+    result
 }

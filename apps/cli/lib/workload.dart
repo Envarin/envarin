@@ -1,0 +1,197 @@
+part of 'connect.dart';
+
+/// The vault is a standalone keypair, never the owner's membership vault.
+/// Only the Keycloak service account authenticates to the HTTP API.
+class Workload {
+  final Directory directory;
+  final String label;
+  final String _password;
+  Workload(this.directory, this.label, this._password);
+
+  Future<Json> _operation(String action, Json data) async {
+    final peer = await Participant.vault(
+      LabRole.member,
+      'project',
+      directory,
+      label,
+      [_password],
+    );
+    try {
+      return await peer.request('config', {
+            'operation': {
+              'type': 'deploy',
+              'request': {'action': action, ...data},
+            },
+          })
+          as Json;
+    } finally {
+      await peer.close();
+    }
+  }
+
+  Future<String> publicKey(String path) async {
+    final key = await _operation('key', {});
+    await savePrivate(path, jsonEncode(key['contact']));
+    return key['pin'];
+  }
+
+  static Future<Connection> login(
+    Uri issuer,
+    Uri api,
+    String client,
+    String secret,
+  ) async {
+    _trusted(issuer);
+    _trusted(api);
+    if (api.path.isNotEmpty && api.path != '/') throw const Rejected();
+    final http = HttpClient()..findProxy = (_) => 'DIRECT';
+    try {
+      final request = await http.postUrl(
+        Uri.parse('$issuer/protocol/openid-connect/token'),
+      );
+      request.followRedirects = false;
+      request.headers.contentType = ContentType(
+        'application',
+        'x-www-form-urlencoded',
+      );
+      request.write(
+        Uri(
+          queryParameters: {
+            'client_id': client,
+            'client_secret': secret,
+            'grant_type': 'client_credentials',
+          },
+        ).query,
+      );
+      final response = await request.close().timeout(
+        const Duration(seconds: 15),
+      );
+      final body = await utf8.decoder.bind(response).join();
+      if (response.statusCode != 200) throw const Rejected();
+      return Connection._(
+        api,
+        http,
+        jsonDecode(body)['access_token'] as String,
+      );
+    } catch (_) {
+      http.close(force: true);
+      rethrow;
+    }
+  }
+
+  /// Fetches a signed snapshot. Child output is drained locally to avoid
+  /// copying application diagnostics or secrets into a pipeline log.
+  Future<String> perform(
+    Connection session,
+    String id,
+    String receipt,
+    String instance,
+    String action, {
+    List<String> command = const [],
+  }) async {
+    final base = '/v1/releases/$id';
+    final release = await session.request('GET', base);
+    if (release['packet']['context'][9] != id) throw const Rejected();
+    final evidence = {'release': release, 'receipt': receipt};
+    final snapshot = await _operation('fetch', evidence);
+    final values = (snapshot['values'] as Map).cast<String, String>();
+    if (action == 'fetch') return 'retrieved';
+    final check = action == 'check';
+    if (!check &&
+        (action != 'run' || command.isEmpty || !File(command.first).isAbsolute))
+      throw const Rejected();
+    final mode = check ? 'environment' : 'exit';
+    final challenge = await session.request(
+      'POST',
+      '$base/challenges/$instance/$mode',
+    );
+    final bool success;
+    if (check) {
+      final host = Platform.environment;
+      var matches = true;
+      for (final entry in values.entries) {
+        if (!host.containsKey(entry.key) || host[entry.key] != entry.value)
+          matches = false;
+      }
+      success = matches;
+    } else {
+      final child = await Process.start(
+        command.first,
+        command.sublist(1),
+        environment: values,
+        includeParentEnvironment: false,
+      );
+      final drains = Future.wait([
+        child.stdout.drain<void>(),
+        child.stderr.drain<void>(),
+      ]);
+      await child.stdin.close();
+      success = await child.exitCode == 0;
+      await drains;
+    }
+    final report = await _operation('report', {
+      ...evidence,
+      'instance': instance,
+      'mode': mode,
+      'challenge': challenge['nonce'],
+      'observed': (DateTime.now().millisecondsSinceEpoch ~/ 1000).toString(),
+      'success': success,
+    });
+    await session.request('POST', '$base/reports', data: report);
+    return check
+        ? (success ? 'match' : 'mismatch')
+        : (success ? 'succeeded' : 'failed');
+  }
+}
+
+Future<void> workloadCommand(List<String> args) async {
+  if (args.length == 1 && args.first == '--help') {
+    stdout.writeln(
+      'workload key DIR LABEL PUBLIC_FILE\nworkload fetch|check|run DIR LABEL ISSUER API CLIENT RELEASE RECEIPT INSTANCE [-- /absolute/program args...]\nSupply device password and then client secret on separate lines via private stdin. key needs only the password.',
+    );
+    return;
+  }
+  try {
+    if (args.length < 4) throw const Rejected();
+    String credential(String prompt) => stdin.hasTerminal
+        ? readLabPassword(prompt)
+        : stdin.readLineSync(encoding: utf8)!;
+    final worker = Workload(
+      Directory(args[1]),
+      args[2],
+      credential('Device password: '),
+    );
+    if (args.first == 'key' && args.length == 4) {
+      stdout.writeln(await worker.publicKey(args[3]));
+      return;
+    }
+    if (!((args.length == 9 && ['fetch', 'check'].contains(args.first)) ||
+        (args.length >= 11 && args.first == 'run' && args[9] == '--')))
+      throw const Rejected();
+    final session = await Workload.login(
+      Uri.parse(args[3]),
+      Uri.parse(args[4]),
+      args[5],
+      credential('Keycloak client secret: '),
+    );
+    try {
+      final result = await worker.perform(
+        session,
+        args[6],
+        args[7],
+        args[8],
+        args.first,
+        command: args.skip(10).toList(),
+      );
+      stdout.writeln(result);
+      if (result == 'mismatch' || result == 'failed') exitCode = 2;
+    } finally {
+      session.close();
+    }
+  } catch (_) {
+    stderr.writeln(
+      'Workload operation unavailable. Check the release, credentials, command and report status.',
+    );
+    exitCode = 1;
+  }
+}

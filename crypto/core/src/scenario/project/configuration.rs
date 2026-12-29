@@ -1,5 +1,6 @@
 //! Owner revisions and least-privilege recipient views are independently
 //! encrypted. A replacement proposal only contains a newly supplied value.
+mod deployment;
 use super::{Holder, Record, VERSION as PROJECT};
 use crate::scenario::{PublicKeys, Signatures, check_both};
 use crate::{Error, Result, primitives::*};
@@ -390,14 +391,20 @@ fn rights_valid(rights: &str) -> bool {
         if item <= previous
             || !matches!(
                 item,
-                "config.read" | "config.write" | "secret.name" | "secret.read" | "secret.write"
+                "config.read"
+                    | "config.write"
+                    | "export"
+                    | "secret.name"
+                    | "secret.read"
+                    | "secret.write"
             )
         {
             return false;
         }
         previous = item;
     }
-    true
+    let has = |right| rights.split(',').any(|p| p == right);
+    !has("export") || (has("config.read") && has("secret.read"))
 }
 
 #[derive(Serialize, Deserialize)]
@@ -410,6 +417,15 @@ struct Replacement {
 #[derive(Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 enum Command {
+    Deploy {
+        request: Box<deployment::Deployment>,
+    },
+    Export {
+        access: Box<Access>,
+        set: String,
+        revision: u32,
+        view: Packet,
+    },
     New {
         project: String,
         set: String,
@@ -462,6 +478,22 @@ pub(super) fn execute(operation: &Value, h: &Holder, root: &PublicKeys) -> Resul
 impl Command {
     fn execute(self, h: &Holder, root: &PublicKeys) -> Result<Value> {
         match self {
+            Self::Deploy { request } => request.execute(h),
+            Self::Export {
+                access,
+                set,
+                revision,
+                view,
+            } => {
+                access.validate(h, root, false)?;
+                access.check_view(&view, &set)?;
+                ensure(
+                    view.context[2] == revision.to_string()
+                        && rights_valid(&view.context[5])
+                        && view.context[5].split(',').any(|r| r == "export"),
+                )?;
+                Ok(json!({"values":deployment::values(&view.open(h,"view")?)?}))
+            }
             Self::New {
                 project,
                 set,

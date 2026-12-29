@@ -1,0 +1,296 @@
+//! An owner-signed snapshot for one pinned workload. Reports go back only to
+//! the owner. The release digest binds every observation to the same snapshot.
+use super::super::Contact;
+use super::*;
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Release {
+    owner: Contact,
+    workload: Contact,
+    packet: Packet,
+}
+impl Release {
+    fn check(&self, h: &Holder, recipient: bool, receipt: &str) -> Result<()> {
+        let c = &self.packet.context;
+        ensure(
+            c.len() == 10
+                && c[4] == self.owner.pin()?
+                && c[5] == self.workload.pin()?
+                && c[4] != c[5]
+                && c[if recipient { 5 } else { 4 }] == pin(h)?
+                && self.packet.digest()? == receipt,
+        )?;
+        self.packet.check(&self.owner.signing, "release")
+    }
+}
+
+// BTreeMap fixes ordering. Suppressed and absent declarations are omitted,
+// while explicit empty strings remain present.
+fn resolve(head: &Head, h: &Holder, environment: &str) -> Result<BTreeMap<String, String>> {
+    ensure(!environment.is_empty() && environment != "base")?;
+    let doc = head.open(h)?;
+    doc.validate()?;
+    values(&doc.view(environment, Some("config.read,secret.read")))
+}
+pub(super) fn values(view: &Value) -> Result<BTreeMap<String, String>> {
+    let mut result = BTreeMap::new();
+    for row in view["entries"].as_array().ok_or(Error::Invalid)? {
+        let name = row["name"].as_str().ok_or(Error::Invalid)?;
+        let value = row["value"].as_str().ok_or(Error::Invalid)?;
+        ensure(
+            !value.contains('\0') && result.insert(name.to_owned(), value.to_owned()).is_none(),
+        )?;
+    }
+    Ok(result)
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
+pub(super) enum Deployment {
+    Key,
+    Snapshot {
+        head: Head,
+        environment: String,
+    },
+    Publish {
+        head: Head,
+        environment: String,
+        target: String,
+        client: String,
+        subject: String,
+        id: String,
+        workload: Contact,
+        expected: String,
+    },
+    Fetch {
+        release: Release,
+        receipt: String,
+    },
+    Report {
+        release: Release,
+        receipt: String,
+        instance: String,
+        mode: String,
+        challenge: String,
+        observed: String,
+        success: bool,
+    },
+    Evidence {
+        release: Release,
+        receipt: String,
+        id: String,
+        set: String,
+        reports: Vec<Packet>,
+    },
+}
+
+fn mode_valid(mode: &str) -> bool {
+    matches!(mode, "exit" | "environment")
+}
+impl Deployment {
+    pub(super) fn execute(self, h: &Holder) -> Result<Value> {
+        match self {
+            Self::Key => Ok(
+                json!({"pin":pin(h)?,"contact":{"signing":h.0.public(),"encryption":h.1.public()}}),
+            ),
+            Self::Snapshot { head, environment } => {
+                Ok(json!({"values":resolve(&head,h,&environment)?}))
+            }
+            Self::Publish {
+                head,
+                environment,
+                target,
+                client,
+                subject,
+                id,
+                workload,
+                expected,
+            } => {
+                let owner = pin(h)?;
+                ensure(expected == workload.pin()? && expected != owner)?;
+                let values = resolve(&head, h, &environment)?;
+                // A checker must have at least one managed input to measure.
+                ensure(!values.is_empty())?;
+                let context = vec![
+                    head.project,
+                    head.set,
+                    head.revision.to_string(),
+                    environment,
+                    owner,
+                    expected,
+                    target,
+                    client,
+                    subject,
+                    id,
+                ];
+                let packet = Packet::seal(h, &workload.encryption, "release", context, &values)?;
+                Ok(json!({"packet":packet,"receipt":packet.digest()?}))
+            }
+            Self::Fetch { release, receipt } => {
+                release.check(h, true, &receipt)?;
+                let values: BTreeMap<String, String> = release.packet.open(h, "release")?;
+                Ok(json!({"values":values}))
+            }
+            Self::Report {
+                release,
+                receipt,
+                instance,
+                mode,
+                challenge,
+                observed,
+                success,
+            } => {
+                release.check(h, true, &receipt)?;
+                ensure(mode_valid(&mode))?;
+                let context = vec![
+                    release.packet.context[9].clone(),
+                    receipt,
+                    instance,
+                    mode,
+                    challenge,
+                    observed,
+                ];
+                // A fixed-width result avoids disclosing status by ciphertext length.
+                Ok(json!(Packet::seal(
+                    h,
+                    &release.owner.encryption,
+                    "report",
+                    context,
+                    &u8::from(success)
+                )?))
+            }
+            Self::Evidence {
+                release,
+                receipt,
+                id,
+                set,
+                reports,
+            } => {
+                release.check(h, false, &receipt)?;
+                let scope = &release.packet.context;
+                ensure(scope[9] == id && scope[1] == set)?;
+                let mut observations = Vec::new();
+                let mut seen = std::collections::BTreeSet::new();
+                for report in reports {
+                    let c = &report.context;
+                    ensure(
+                        c.len() == 6
+                            && c[0] == id
+                            && c[1] == receipt
+                            && mode_valid(&c[3])
+                            && seen.insert(c[4].clone()),
+                    )?;
+                    report.check(&release.workload.signing, "report")?;
+                    let result: u8 = report.open(h, "report")?;
+                    ensure(result <= 1)?;
+                    observations.push(
+                        json!({"instance":c[2],"mode":c[3],"observed":c[5],"success":result==1}),
+                    );
+                }
+                Ok(
+                    json!({"environment":scope[3],"target":scope[6],"revision":scope[2],"observations":observations}),
+                )
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::scenario::DualAuthor;
+
+    fn contact(h: &Holder) -> Contact {
+        Contact {
+            signing: h.0.public(),
+            encryption: h.1.public(),
+        }
+    }
+
+    #[test]
+    fn only_a_complete_grant_can_export() {
+        for rights in [
+            "export",
+            "config.read,export",
+            "export,secret.read",
+            "config.read,export,secret.name",
+        ] {
+            assert!(!rights_valid(rights));
+        }
+        assert!(rights_valid("config.read,export,secret.read"));
+        assert!(values(&json!({"entries":[{"name":"LAB"}]})).is_err());
+        assert!(
+            values(&json!({"entries":[{"name":"LAB","value":"1"},{"name":"LAB","value":"2"}]}))
+                .is_err()
+        );
+        assert_eq!(
+            values(&json!({"entries":[{"name":"LAB","value":""}]})).unwrap()["LAB"],
+            ""
+        );
+    }
+
+    #[test]
+    fn reports_bind_release_workload_and_single_use_challenge() -> Result<()> {
+        let owner = Holder(DualAuthor::new()?, Device::new()?);
+        let machine = Holder(DualAuthor::new()?, Device::new()?);
+        let mut scope = vec![String::new(); 10];
+        scope[1] = "set".into();
+        scope[4] = pin(&owner)?;
+        scope[5] = pin(&machine)?;
+        scope[9] = "release".into();
+        let packet = Packet::seal(
+            &owner,
+            &machine.1.public(),
+            "release",
+            scope,
+            &json!({"CONFIG":"test"}),
+        )?;
+        let release = || Release {
+            owner: contact(&owner),
+            workload: contact(&machine),
+            packet: packet.clone(),
+        };
+        let receipt = packet.digest()?;
+        let observe = |success| {
+            Deployment::Report {
+                release: release(),
+                receipt: receipt.clone(),
+                instance: "replica".into(),
+                mode: "environment".into(),
+                challenge: "nonce".into(),
+                observed: "1700000000".into(),
+                success,
+            }
+            .execute(&machine)
+        };
+        let positive: Packet = serde_json::from_value(observe(true)?).unwrap();
+        let negative: Packet = serde_json::from_value(observe(false)?).unwrap();
+        assert_eq!(
+            positive.envelope.ciphertext.len(),
+            negative.envelope.ciphertext.len()
+        );
+        assert!(positive.open::<u8>(&machine, "report").is_err());
+        let read = |reports| {
+            Deployment::Evidence {
+                release: release(),
+                receipt: receipt.clone(),
+                id: "release".into(),
+                set: "set".into(),
+                reports,
+            }
+            .execute(&owner)
+        };
+        assert_eq!(
+            read(vec![positive.clone()])?["observations"][0]["success"],
+            true
+        );
+        assert!(read(vec![positive.clone(), negative]).is_err());
+        let mut changed = positive.clone();
+        changed.context[2] = "other".into();
+        assert!(read(vec![changed]).is_err());
+        let forged = Packet::seal(&owner, &owner.1.public(), "report", positive.context, &1u8)?;
+        assert!(read(vec![forged]).is_err());
+        Ok(())
+    }
+}

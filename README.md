@@ -52,6 +52,17 @@ Start the empty three-account lab from a matching Community server checkout with
 
 After provisioning, use the [configuration profile](protocol/configuration-v1.md) in the connected native CLI. Follow `examples/lab/configuration.md` in the matching server checkout. The owner can create a set, define base entries and environment overrides, inspect historical revisions and share an encrypted view with a verified device. A write-only recipient can submit a replacement for owner review. Each edit requires an explicit refresh of shares.
 
+## Deliver and verify a release
+
+Read the [delivery profile](protocol/deployment-v1.md) and follow `examples/lab/deployment.md` in the matching server checkout. The interactive CLI supports private local exports and file comparisons. A dedicated workload can retrieve a release, run a deployment job or compare its local environment and return encrypted evidence. Build the standalone workload CLI first.
+
+```sh
+cargo build --locked --release --bin envarin-device
+(cd apps/cli && dart pub get --enforce-lockfile)
+dart compile exe apps/cli/bin/envarin.dart -o target/release/envarin-cli
+./scripts/workload.sh --help
+```
+
 ## Try the Flutter lab
 
 On a Mac with Xcode and Flutter installed, build the local app for the host CPU. The build script verifies the local signature and runs the packaged app’s self-test. Open **Envarin Lab** and select **Run experiment**.
