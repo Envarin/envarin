@@ -36,11 +36,11 @@ Use the [wire conventions](wire.md) for compact JSON and padded standard Base64.
 
 | Purpose | Ordered context |
 |---|---|
-| `revision` | Project ID, set ID, revision, owner device fingerprint, previous packet digest or `initial`, source proposal UUID or `edit` |
+| `revision` | Project ID, set ID, revision, owner device fingerprint, previous packet digest or `initial`, source proposal UUID, `edit` or `resolve`, optionally suffixed with `:cc1` |
 | `view` | Project ID, set ID, revision, invitation ID, C, sorted distinct comma-separated rights, fresh grant UUID |
 | `proposal` | All seven view fields followed by entry kind and fresh proposal UUID |
 
-Each packet uses fresh X-Wing HPKE with HKDF-SHA256, AES-256-GCM and associated data `[V,purpose,context]`. The serialized plaintext limit is 48 KiB per packet. The sender signs `[V,purpose,context,encapsulation,ciphertext]` with both Ed25519 and ML-DSA-65. The owner signs revisions and views. The approved recipient signs proposals. Both signatures must verify. The revision digest is Base64 SHA-256 of compact JSON `[context,encapsulation,ciphertext]`.
+Each packet uses fresh X-Wing HPKE with HKDF-SHA256, AES-256-GCM by default and associated data `[V,purpose,context]`. The serialized plaintext limit is 48 KiB per packet. The sender signs `[V,purpose,context,encapsulation,ciphertext]` with both Ed25519 and ML-DSA-65. The owner signs revisions and views. The approved recipient signs proposals. Both signatures must verify. The revision digest is Base64 SHA-256 of compact JSON `[context,encapsulation,ciphertext]`.
 
 ## Consistency and limits
 
@@ -48,3 +48,11 @@ Each packet uses fresh X-Wing HPKE with HKDF-SHA256, AES-256-GCM and associated 
 - Every edit makes **all** existing views of this set stale. Publish fresh views explicitly. A replacement grant has a new ID even if the rights are unchanged. Replacing or revoking a grant invalidates its outstanding proposals.
 - The server sees routing IDs, grant rights, proposal kind, revision metadata, timing and sizes. It enforces membership, activation, expiry and revocation. Signatures protect packet contents. There is no independent history checkpoint to detect a server replaying an older valid history.
 - This experiment uses one owner device and manual grant refresh. The separate recovery demonstration does not recover these sets. Deleting an entry preserves older revisions. Revocation cannot recall earlier copies. Terminal output and process memory can contain plaintext. Use a private test machine and synthetic inputs only.
+
+## Re-encrypt a configuration revision
+
+Run `rekey SET REV` as the owner for a new signed revision of the same document. Use `rekey SET REV chacha20` to migrate the owner envelope to ChaCha20-Poly1305. The initial switch requires an owner edit with all-environment scope. Standard change controls, parent checks and publication validation apply. Refresh any revision-specific grants.
+
+The signed source suffix `:cc1` selects ChaCha20-Poly1305 for revision packets alone. Edits, reference updates and rollbacks keep the current head's suite. Historical revisions use their original envelopes. Upgrade all readers before migration. Proposals, grants, views and Agent packets retain the existing suite.
+
+Rekeying refreshes the HPKE session with the same enrolled owner public key. It neither replaces that device nor changes a credential stored inside the document. For exposed application credentials, rotate them with their issuing services and publish replacement values.

@@ -1,18 +1,23 @@
 import 'dart:convert';
 import 'dart:io';
 import 'package:envarin_cli/connect.dart';
+import 'package:envarin_cli/exports.dart' show savePrivate;
+import 'package:envarin_agent/incidents.dart';
+import 'package:envarin_agent/notification.dart';
 import 'package:envarin_cli/identity.dart' show readLabPassword;
 import 'package:envarin_crypto/scenario.dart';
 import 'package:envarin_crypto/envarin_crypto.dart' show Json;
 
 part 'witness.dart';
+part 'incident_commands.dart';
 
 const usage =
     '''envarin-agent init DIR LABEL ISSUER API CLIENT SET ENV BINDING OWNER_PIN validate|refresh REV ANCHOR MIN_APPROVALS MIN_INTERNAL [OWNER_ORG] [--witness ARCHIVE PIN MAX_AGE_SECONDS]
 envarin-agent once|watch DIR LABEL ISSUER API CLIENT SET ENV BINDING OWNER_PIN validate|refresh
 Supply device password via private stdin. For once/watch supply the Keycloak client secret next.
 once returns 0 for validated, 2 for blocked or unconfigured, 1 for unavailable.
-$witnessUsage''';
+$witnessUsage
+$incidentUsage''';
 
 Future<Json> local(
   List<String> args,
@@ -132,6 +137,17 @@ Future<bool> check(List<String> args, String password, String secret) async {
 Future<void> main(List<String> args) async {
   if (args.length == 1 && args.first == '--help') {
     stdout.writeln(usage);
+    return;
+  }
+  if (args.isNotEmpty && args.first.startsWith('incident-')) {
+    try {
+      await incidentCommand(args);
+    } catch (_) {
+      stderr.writeln(
+        'Incident command rejected. Check policy, device, observation and journal integrity.',
+      );
+      exitCode = 1;
+    }
     return;
   }
   if (args.isNotEmpty &&

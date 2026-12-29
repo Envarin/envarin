@@ -6,6 +6,7 @@ pub(crate) use agent::trust::process as agent_request;
 mod ci;
 mod deployment;
 mod governance;
+mod inventory;
 mod references;
 mod schema;
 use super::{Holder, Record, VERSION as PROJECT};
@@ -32,6 +33,10 @@ struct Packet {
     signature: Signatures,
 }
 
+fn chacha_revision(purpose: &str, context: &[String]) -> bool {
+    purpose == "revision" && context.get(5).is_some_and(|s| s.ends_with(":cc1"))
+}
+
 impl Packet {
     fn seal<T: Serialize>(
         holder: &Holder,
@@ -44,7 +49,12 @@ impl Packet {
         if raw.len() > MAX {
             return Err(Error::Invalid);
         }
-        let envelope = wrap(recipient, &(VERSION, purpose, &context), &raw)?;
+        let envelope = crate::primitives::wrap_suite(
+            recipient,
+            &(VERSION, purpose, &context),
+            &raw,
+            chacha_revision(purpose, &context),
+        )?;
         let signature = holder.0.sign(&(
             VERSION,
             purpose,
@@ -72,9 +82,11 @@ impl Packet {
         )
     }
     fn open<T: serde::de::DeserializeOwned>(&self, holder: &Holder, purpose: &str) -> Result<T> {
-        let plain = holder
-            .1
-            .open(&self.envelope, &(VERSION, purpose, &self.context))?;
+        let plain = holder.1.open_suite(
+            &self.envelope,
+            &(VERSION, purpose, &self.context),
+            chacha_revision(purpose, &self.context),
+        )?;
         crate::wire::parse(&plain)
     }
     fn digest(&self) -> Result<String> {
@@ -139,6 +151,9 @@ struct Document {
 #[derive(Deserialize)]
 #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
 enum Edit {
+    Rekey {
+        migrate: bool,
+    },
     Add {
         kind: Kind,
         name: String,
@@ -261,6 +276,7 @@ impl Document {
                     .insert(environment, Declaration::Exclude);
             }
             Edit::Rename { entry, name } => self.entry(&entry)?.name = name,
+            Edit::Rekey { .. } => {}
             Edit::Delete { entry } => ensure(self.entries.remove(&entry).is_some())?,
         }
         self.validate()
@@ -338,7 +354,12 @@ impl Head {
         self.packet.check(&h.0.public(), "revision")?;
         self.packet.open(h, "revision")
     }
-    fn next(&self, h: &Holder, doc: &Document, source: &str) -> Result<Value> {
+    fn next(&self, h: &Holder, doc: &Document, source: &str, migrate: bool) -> Result<Value> {
+        let reason = if migrate || chacha_revision("revision", &self.packet.context) {
+            format!("{source}:cc1")
+        } else {
+            source.to_owned()
+        };
         let version = self.revision.checked_add(1).ok_or(Error::Invalid)?;
         revision(
             h,
@@ -346,7 +367,7 @@ impl Head {
             &self.set,
             version,
             &self.packet.digest()?,
-            source,
+            &reason,
             doc,
         )
     }
@@ -465,6 +486,11 @@ struct Replacement {
 #[derive(Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 enum Command {
+    Inventory {
+        project: String,
+        heads: Vec<Head>,
+        environments: Vec<String>,
+    },
     Agent {
         request: Box<agent::Request>,
     },
@@ -563,6 +589,11 @@ pub(super) fn execute(operation: &Value, h: &Holder, root: &PublicKeys) -> Resul
 impl Command {
     fn execute(self, h: &Holder, root: &PublicKeys) -> Result<Value> {
         match self {
+            Self::Inventory {
+                project,
+                heads,
+                environments,
+            } => inventory::inspect(h, &project, heads, environments),
             Self::Agent { request } => request.execute(h),
             Self::Ci { request } => request.execute(h),
             Self::Schema {
@@ -806,6 +837,91 @@ mod tests {
                 ("b".into(), entry("TOKEN", Kind::Secret)),
             ]),
         }
+    }
+
+    #[test]
+    fn inventory_checks_the_holder_and_returns_only_scoped_metadata() -> Result<()> {
+        let owner = Holder(DualAuthor::new()?, Device::new()?);
+        let other = Holder(DualAuthor::new()?, Device::new()?);
+        let project = "11111111-1111-4111-8111-111111111111";
+        let set = "22222222-2222-4222-8222-222222222222";
+        let env = "33333333-3333-4333-8333-333333333333";
+        let test = "44444444-4444-4444-8444-444444444444";
+        let mut doc = sample();
+        doc.entries.remove("a");
+        doc.edit(Edit::Inherit {
+            entry: "b".into(),
+            environment: env.into(),
+        })?;
+        let packet = revision(&owner, project, set, 1, "initial", "edit:cc1", &doc)?;
+        let head = || Head {
+            project: project.into(),
+            set: set.into(),
+            revision: 1,
+            packet: serde_json::from_value(packet.clone()).unwrap(),
+        };
+        let environments = vec![env.to_string(), test.to_string()];
+        let result = inventory::inspect(&owner, project, vec![head()], environments.clone())?;
+        assert_eq!(result["sets"][set]["environments"], json!([env]));
+        assert_eq!(result["sets"][set]["suite"], "chacha20");
+        for marker in [
+            "TOKEN",
+            "owner only",
+            "ciphertext",
+            "signature",
+            "encapsulation",
+        ] {
+            assert!(!result.to_string().contains(marker));
+        }
+        assert!(
+            inventory::inspect(&owner, project, vec![head(), head()], environments.clone())
+                .is_err()
+        );
+        assert!(inventory::inspect(&other, project, vec![head()], environments.clone()).is_err());
+        assert!(inventory::inspect(&owner, env, vec![head()], environments.clone()).is_err());
+        let mut tampered = head();
+        tampered.packet.context[5] = "edit".into();
+        assert!(inventory::inspect(&owner, project, vec![tampered], environments).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn rekey_keeps_history_and_authenticates_the_suite() -> Result<()> {
+        let owner = Holder(DualAuthor::new()?, Device::new()?);
+        let doc = sample();
+        let initial = revision(&owner, "project", "set", 1, "initial", "edit", &doc)?;
+        let head = Head {
+            project: "project".into(),
+            set: "set".into(),
+            revision: 1,
+            packet: serde_json::from_value(initial).unwrap(),
+        };
+        let mut current = Head {
+            project: head.project.clone(),
+            set: head.set.clone(),
+            revision: 2,
+            packet: serde_json::from_value(head.next(&owner, &doc, "edit", true)?).unwrap(),
+        };
+        assert_eq!(current.packet.context[5], "edit:cc1");
+        assert_ne!(
+            head.packet.envelope.encapsulation,
+            current.packet.envelope.encapsulation
+        );
+        assert_eq!(bytes(&head.open(&owner)?)?, bytes(&current.open(&owner)?)?);
+        let next = current.next(&owner, &doc, "resolve", false)?;
+        assert_eq!(next["context"][5], "resolve:cc1");
+        assert!(
+            owner
+                .1
+                .open(
+                    &current.packet.envelope,
+                    &(VERSION, "revision", &current.packet.context)
+                )
+                .is_err()
+        );
+        current.packet.context[5] = "edit".into();
+        assert!(current.open(&owner).is_err());
+        Ok(())
     }
 
     #[test]

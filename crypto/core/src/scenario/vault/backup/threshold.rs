@@ -39,6 +39,11 @@ struct Policy {
     restore: Contact,
     exercise: Contact,
     admins: Vec<Admin>,
+    // Omit both fields for the original signed v2 profile.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    epoch: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    suite: Option<String>,
 }
 
 fn require(ok: bool) -> Result<()> {
@@ -46,9 +51,47 @@ fn require(ok: bool) -> Result<()> {
 }
 
 impl Policy {
+    fn chacha(&self) -> bool {
+        self.suite.as_deref() == Some("chacha20")
+    }
+
+    fn transition(&self, next: &Self) -> Result<()> {
+        next.validate()?;
+        require(
+            self.epoch.unwrap_or(0).checked_add(1) == next.epoch
+                && next.epoch.is_some()
+                && next.threshold >= self.threshold
+                && (!self.chacha() || next.chacha()),
+        )?;
+        // A retained key must still represent the same principal and role.
+        for (role, old) in self.contacts() {
+            for (new_role, new) in next.contacts() {
+                if old.encryption == new.encryption
+                    || old.signing.ed25519 == new.signing.ed25519
+                    || old.signing.ml_dsa_65 == new.signing.ml_dsa_65
+                {
+                    require(role != "writer" && role == new_role && old == new)?;
+                }
+            }
+        }
+        Ok(())
+    }
+    fn contacts(&self) -> impl Iterator<Item = (&str, &Contact)> {
+        [
+            ("writer", &self.writer),
+            ("exercise", &self.exercise),
+            ("restore", &self.restore),
+        ]
+        .into_iter()
+        .chain(self.admins.iter().map(|a| (a.person.as_str(), &a.device)))
+    }
+
     fn validate(&self) -> Result<()> {
         require(
-            (2..=MAX_ADMINS).contains(&self.admins.len())
+            matches!(
+                (self.epoch, self.suite.as_deref()),
+                (None, None) | (Some(1..), Some("aes256" | "chacha20"))
+            ) && (2..=MAX_ADMINS).contains(&self.admins.len())
                 && (2..=self.admins.len()).contains(&self.threshold),
         )?;
         let mut people = BTreeSet::new();
@@ -81,12 +124,15 @@ struct Request {
     checkpoint: String,
     issued: u64,
     expires: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    successor: Option<Policy>,
 }
 
 impl Request {
     fn validate(&self, now: u64) -> Result<()> {
         require(
-            audit::uuid(&self.id)
+            (self.successor.is_some() == (self.purpose == "rotate"))
+                && audit::uuid(&self.id)
                 && audit::hex(&self.checkpoint)
                 && self.issued <= now
                 && now < self.expires
@@ -94,9 +140,14 @@ impl Request {
         )
     }
 
-    fn target<'a>(&self, p: &'a Policy, now: u64) -> Result<&'a Contact> {
+    fn target<'a>(&'a self, p: &'a Policy, now: u64) -> Result<&'a Contact> {
         self.validate(now)?;
         match self.purpose.as_str() {
+            "rotate" => {
+                let next = self.successor.as_ref().ok_or(Error::Invalid)?;
+                p.transition(next)?;
+                Ok(&next.writer)
+            }
             "restore" => Ok(&p.restore),
             "exercise" => Ok(&p.exercise),
             _ => Err(Error::Invalid),
@@ -118,6 +169,7 @@ struct Options {
     policy: Policy,
     request: Option<Request>,
     votes: Option<Vec<Vote>>,
+    new_parent: Option<String>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -140,10 +192,11 @@ impl Sealed {
         );
         let mut deposits = Vec::new();
         for (slot, a) in p.admins.iter().enumerate() {
-            deposits.push(wrap(
+            deposits.push(crate::primitives::wrap_suite(
                 &a.device.encryption,
                 &(PROFILE, "deposit", &id, slot),
                 &parts[slot],
+                p.chacha(),
             )?);
         }
         let signature = h.0.sign(&(PROFILE, "archive", &id, &deposits))?;
@@ -192,11 +245,19 @@ impl Sealed {
         }
         let target = r.target(p, now)?;
         let id = fingerprint(&(PROFILE, scope, &self.content))?;
-        let part =
-            h.1.open(&self.deposits[slot], &(PROFILE, "deposit", &id, slot))?;
+        let part = h.1.open_suite(
+            &self.deposits[slot],
+            &(PROFILE, "deposit", &id, slot),
+            p.chacha(),
+        )?;
         require(part.len() == 33 && part[0] as usize == slot + 1)?;
         let context = (PROFILE, "contribution", package, r, slot);
-        let envelope = wrap(&target.encryption, &context, &part)?;
+        let envelope = crate::primitives::wrap_suite(
+            &target.encryption,
+            &context,
+            &part,
+            r.successor.as_ref().unwrap_or(p).chacha(),
+        )?;
         let signature = h.0.sign(&(&context, &envelope))?;
         Ok(Vote {
             slot,
@@ -254,7 +315,11 @@ impl Sealed {
                 &(&context, envelope),
                 &v.signature,
             )?;
-            let mut part = h.1.open(envelope, &context)?;
+            let mut part = h.1.open_suite(
+                envelope,
+                &context,
+                r.successor.as_ref().unwrap_or(p).chacha(),
+            )?;
             require(part.len() == 33 && part[0] as usize == slot + 1)?;
             parts.push(std::mem::take(&mut *part));
         }
@@ -282,12 +347,50 @@ pub(super) fn run(
         policy,
         request,
         votes,
+        new_parent,
     } = crate::wire::parse(&line)?;
     policy.validate()?;
     if holder.is_none() {
         require(fingerprint(&(&policy.writer.signing, &policy.writer.encryption))? == *pin)?;
     }
+    if op == "v2-transition" {
+        let r = request.ok_or(Error::Invalid)?;
+        require(r.purpose == "rotate" && r.checkpoint == *parent)?;
+        r.target(&policy, r.issued)?;
+        return Ok(());
+    }
     let scope = fingerprint(&(PROFILE, deployment, parent, &policy))?;
+    // Transfer only the change-detection catalog reconstructed by a successful
+    // exercise. Bind the receipt to the exact candidate and exercise ID.
+    if op == "v2-receipt" || op == "v2-catalog" {
+        let h = holder.ok_or(Error::Denied)?;
+        let r = request.ok_or(Error::Invalid)?;
+        require(r.purpose == "exercise" && r.checkpoint == *parent && audit::uuid(&r.id))?;
+        let context = (PROFILE, "catalog", &scope, &r);
+        if op == "v2-receipt" {
+            require(Contact::of(h) == policy.exercise)?;
+            let raw = read_payload(input, CLEAR_LIMIT)?;
+            let encrypted = crate::primitives::wrap_suite(
+                &policy.writer.encryption,
+                &context,
+                &raw,
+                policy.chacha(),
+            )?;
+            let signature = h.0.sign(&(&context, &encrypted))?;
+            return io(output.write_all(&bytes(&(encrypted, signature))?));
+        }
+        require(Contact::of(h) == policy.writer)?;
+        let data = read_payload(input, SEALED_LIMIT)?;
+        let (encrypted, signature): (Envelope, Signatures) =
+            serde_json::from_slice(&data).map_err(|_| Error::Invalid)?;
+        check_both(
+            &policy.exercise.signing,
+            &(&context, &encrypted),
+            &signature,
+        )?;
+        let raw = h.1.open_suite(&encrypted, &context, policy.chacha())?;
+        return io(output.write_all(&Package::seal(h, deployment, parent, &raw)?));
+    }
     if op == "v2-seal" {
         let doc = Sealed::seal(
             &policy,
@@ -315,7 +418,20 @@ pub(super) fn run(
     let h = holder.ok_or(Error::Denied)?;
     match op.as_str() {
         "v2-vote" => io(output.write_all(&bytes(&doc.vote(&policy, &scope, h, &r, now)?)?)),
-        "v2-open" => io(output.write_all(&doc.open(
+        "v2-migrate" if r.purpose == "rotate" => {
+            let next = r.successor.as_ref().ok_or(Error::Invalid)?;
+            let link = new_parent.ok_or(Error::Invalid)?;
+            require(if parent == "initial" {
+                link == "initial"
+            } else {
+                audit::hex(&link)
+            })?;
+            let clear = doc.open(&policy, &scope, h, &r, &votes.ok_or(Error::Invalid)?, now)?;
+            let scope = fingerprint(&(PROFILE, deployment, link, next))?;
+            let replacement = Sealed::seal(next, scope, h, &clear)?;
+            io(output.write_all(&bytes(&replacement)?))
+        }
+        "v2-open" if r.purpose != "rotate" => io(output.write_all(&doc.open(
             &policy,
             &scope,
             h,
@@ -336,6 +452,8 @@ mod tests {
     fn roster(people: &[project::Holder]) -> Policy {
         Policy {
             threshold: 2,
+            epoch: None,
+            suite: None,
             writer: Contact::of(&people[0]),
             restore: Contact::of(&people[1]),
             exercise: Contact::of(&people[2]),
@@ -356,6 +474,7 @@ mod tests {
             checkpoint: "a".repeat(64),
             issued: 1,
             expires: 100,
+            successor: None,
         }
     }
     #[test]
@@ -374,6 +493,46 @@ mod tests {
         let mut p = roster(&holders);
         p.admins[2].device.encryption = p.writer.encryption.clone();
         assert!(p.validate().is_err());
+        Ok(())
+    }
+    #[test]
+    fn replacement_and_suite_are_bound_to_quorum() -> Result<()> {
+        let h = (0..8).map(|_| holder()).collect::<Result<Vec<_>>>()?;
+        let p = roster(&h[..6]);
+        let mut next = p.clone();
+        next.epoch = Some(1);
+        next.suite = Some("chacha20".into());
+        assert!(p.transition(&next).is_err());
+        next.writer = Contact::of(&h[6]);
+        next.admins[2].device = Contact::of(&h[7]);
+        let old = Sealed::seal(&p, "old".into(), &h[0], b"payload")?;
+        let mut r = request("rotate");
+        r.successor = Some(next.clone());
+        let votes = [
+            old.vote(&p, "old", &h[3], &r, 10)?,
+            old.vote(&p, "old", &h[4], &r, 10)?,
+        ];
+        assert!(old.open(&p, "old", &h[0], &r, &votes, 10).is_err());
+        let clear = old.open(&p, "old", &h[6], &r, &votes, 10)?;
+        r.successor.as_mut().unwrap().suite = Some("aes256".into());
+        assert!(old.open(&p, "old", &h[6], &r, &votes, 10).is_err());
+        let new = Sealed::seal(&next, "new".into(), &h[6], &clear)?;
+        assert_ne!(bytes(&old.content)?, bytes(&new.content)?);
+        let exercise = request("exercise");
+        assert!(new.vote(&next, "new", &h[5], &exercise, 10).is_err());
+        let votes = [
+            new.vote(&next, "new", &h[3], &exercise, 10)?,
+            new.vote(&next, "new", &h[7], &exercise, 10)?,
+        ];
+        assert_eq!(
+            &**new.open(&next, "new", &h[2], &exercise, &votes, 10)?,
+            b"payload"
+        );
+        let mut downgrade = next.clone();
+        downgrade.epoch = Some(2);
+        downgrade.writer = p.writer.clone();
+        downgrade.suite = Some("aes256".into());
+        assert!(next.transition(&downgrade).is_err());
         Ok(())
     }
     #[test]

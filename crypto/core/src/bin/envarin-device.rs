@@ -34,6 +34,8 @@ fn main() -> std::io::Result<()> {
     let mut input = io::stdin().lock();
     let mut peer: Box<Handler> = match kind.as_str() {
         #[cfg(unix)]
+        "incident-verify" => Box::new(envarin_core::scenario::vault::incident::verify),
+        #[cfg(unix)]
         "schema" => Box::new(envarin_core::scenario::schema_diff),
         #[cfg(unix)]
         "vault" => {

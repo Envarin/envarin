@@ -8,6 +8,7 @@ import 'package:envarin_crypto/envarin_crypto.dart' show Json;
 import 'package:envarin_crypto/scenario.dart';
 
 import 'identity.dart';
+import 'crypto_health.dart';
 import 'exports.dart';
 import 'schema.dart';
 

@@ -7,7 +7,9 @@ use aes_gcm::{
 use base64::{Engine, engine::general_purpose::STANDARD};
 use ed25519_dalek::{Signature, Signer, SigningKey, VerifyingKey};
 use hpke::{
-    Deserializable, Kem, OpModeR, OpModeS, Serializable, aead::AesGcm256, kdf::HkdfSha256,
+    Deserializable, Kem, OpModeR, OpModeS, Serializable,
+    aead::{AesGcm256, ChaCha20Poly1305},
+    kdf::HkdfSha256,
     kem::XWing,
 };
 use rand_chacha::{ChaCha20Rng, rand_core::SeedableRng};
@@ -79,8 +81,29 @@ pub struct Envelope {
     pub(crate) ciphertext: String,
 }
 pub fn wrap(recipient: &str, context: &impl Serialize, plaintext: &[u8]) -> Result<Envelope> {
+    wrap_suite(recipient, context, plaintext, false)
+}
+
+pub(crate) fn wrap_suite(
+    recipient: &str,
+    context: &impl Serialize,
+    plaintext: &[u8],
+    chacha: bool,
+) -> Result<Envelope> {
+    if chacha {
+        seal_hpke::<ChaCha20Poly1305>(recipient, context, plaintext)
+    } else {
+        seal_hpke::<AesGcm256>(recipient, context, plaintext)
+    }
+}
+
+fn seal_hpke<A: hpke::aead::Aead>(
+    recipient: &str,
+    context: &impl Serialize,
+    plaintext: &[u8],
+) -> Result<Envelope> {
     let pk = Public::from_bytes(&decode(recipient)?).map_err(|_| Error::Recipient)?;
-    let (enc, ct) = hpke::single_shot_seal_with_rng::<AesGcm256, HkdfSha256, XWing>(
+    let (enc, ct) = hpke::single_shot_seal_with_rng::<A, HkdfSha256, XWing>(
         &OpModeS::Base,
         &pk,
         INFO,
@@ -109,9 +132,28 @@ impl Device {
         encode(XWing::sk_to_pk(&self.0).to_bytes())
     }
     pub fn open(&self, envelope: &Envelope, context: &impl Serialize) -> Result<Secret> {
+        self.open_suite(envelope, context, false)
+    }
+    pub(crate) fn open_suite(
+        &self,
+        envelope: &Envelope,
+        context: &impl Serialize,
+        chacha: bool,
+    ) -> Result<Secret> {
+        if chacha {
+            self.open_hpke::<ChaCha20Poly1305>(envelope, context)
+        } else {
+            self.open_hpke::<AesGcm256>(envelope, context)
+        }
+    }
+    fn open_hpke<A: hpke::aead::Aead>(
+        &self,
+        envelope: &Envelope,
+        context: &impl Serialize,
+    ) -> Result<Secret> {
         let enc = Encapsulation::from_bytes(&decode(&envelope.encapsulation)?)
             .map_err(|_| Error::Invalid)?;
-        hpke::single_shot_open::<AesGcm256, HkdfSha256, XWing>(
+        hpke::single_shot_open::<A, HkdfSha256, XWing>(
             &OpModeR::Base,
             &self.0,
             &enc,

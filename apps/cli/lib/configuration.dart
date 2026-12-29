@@ -2,6 +2,9 @@ part of 'connect.dart';
 
 const _configurationHelp = '''
 set-new PROJECT | sets PROJECT | history SET
+crypto-health PROJECT [LOCAL_POLICY_FILE]
+crypto-feed PROJECT ENV FILE [LOCAL_POLICY_FILE]
+crypto-watch PROJECT ENV FILE SECONDS [LOCAL_POLICY_FILE]
 entry SET REV config|secret base|ENV | override SET REV ENTRY base|ENV
 inherit SET REV ENTRY ENV | exclude SET REV ENTRY ENV
 rename SET REV ENTRY | delete-entry SET REV ENTRY
@@ -28,6 +31,7 @@ changes SET | change SET CHANGE | publish-change SET CHANGE | cancel-change SET 
 reviews INVITE | review-change INVITE CODE CHANGE
 vote-change INVITE CODE CHANGE RECEIPT approve|reject
 rollback SET REV OLDER_REV
+rekey SET REV [chacha20]
 share SET REV INVITE CODE RIGHTS | grants SET | unshare SET INVITE
 read-set SET INVITE CODE [--reveal]
 propose SET INVITE CODE config|secret ENTRY
@@ -81,13 +85,13 @@ extension Configuration on Administration {
     if (words.isEmpty ||
         reveal && !['view', 'read-set', 'inspect'].contains(words.first))
       return _configurationHelp;
-    Future<Json> local(String type, Json data) async {
+    Future<Json> local(String type, Json data, [String? unlock]) async {
       if (_identity == null) throw StateError('Choose a device first');
       return _vault(
         _directory!,
         _label!,
         'project',
-        prompt('Device password: '),
+        unlock ?? prompt('Device password: '),
         'config',
         {
           'operation': {'type': type, ...data},
@@ -663,6 +667,91 @@ extension Configuration on Administration {
           'evidence': data['observations'].isEmpty ? 'unavailable' : 'reported',
         };
 
+      case [
+            'crypto-watch',
+            final project,
+            final environment,
+            final path,
+            final seconds,
+            ...final extra,
+          ]
+          when extra.length <= 1:
+        final interval = int.parse(seconds);
+        if (interval < 1 || interval > 86400) throw const Rejected();
+        final unlock = prompt('Device password: ');
+        while (true) {
+          final result = await configuration([
+            'crypto-feed',
+            project,
+            environment,
+            path,
+            ...extra,
+          ], (_) => unlock);
+          stdout.writeln(jsonEncode(result));
+          await Future<void>.delayed(Duration(seconds: interval));
+        }
+      case ['crypto-health', final project, ...final files]
+          when files.length <= 1:
+      case ['crypto-feed', final project, ...final files]
+          when files.length == 2 || files.length == 3:
+        final feed = words.first == 'crypto-feed';
+        final policy = files.length == (feed ? 2 : 0)
+            ? <String, dynamic>{}
+            : await readSchema(File(files.last));
+        final snapshot =
+            await api('GET', 'sets/projects/$project/inventory') as Json;
+        final unlock = prompt('Device password: ');
+        final verified = await local('inventory', {
+          'project': project,
+          'environments': snapshot['environments'],
+          'heads': snapshot['heads'],
+        }, unlock);
+        final report = cryptoHealth(
+          project,
+          _fingerprint!,
+          snapshot,
+          verified,
+          policy,
+          DateTime.now().millisecondsSinceEpoch ~/ 1000,
+        );
+        if (!feed) return report;
+        final observation = incidentObservation(report, files.first);
+        final digest = sha256
+            .convert(utf8.encode(jsonEncode(observation)))
+            .toString();
+        final proof = await _vault(
+          _directory!,
+          _label!,
+          'project',
+          unlock,
+          'incident_sign',
+          {'purpose': 'observation', 'pin': _fingerprint, 'digest': digest},
+        );
+        final destination = File(files[1]);
+        if (await destination.exists()) {
+          final previous = jsonDecode(await destination.readAsString()) as Json;
+          final last = previous['body'];
+          if (last['profile'] != observation['profile'] ||
+              last['project'] != project ||
+              last['environment'] != files.first ||
+              last['observed_at'] >= observation['observed_at']) {
+            throw const Rejected();
+          }
+        }
+        final temp = File('${files[1]}.${newIdentifier()}');
+        await savePrivate(
+          temp.path,
+          jsonEncode({'body': observation, 'proof': proof}),
+        );
+        try {
+          await temp.rename(files[1]);
+        } finally {
+          if (await temp.exists()) await temp.delete();
+        }
+        return {
+          'observed_at': observation['observed_at'],
+          'status': observation['status'],
+        };
       case ['set-new', final project]:
         final set = _identifier();
         final packet = await local('new', {
@@ -675,6 +764,10 @@ extension Configuration on Administration {
         return api('GET', 'sets/projects/$project');
       case ['history', final set]:
         return api('GET', 'sets/$set/history');
+      case ['rekey', final set, final rev]:
+        return edit(set, rev, {'action': 'rekey', 'migrate': false});
+      case ['rekey', final set, final rev, 'chacha20']:
+        return edit(set, rev, {'action': 'rekey', 'migrate': true});
       case ['entry', final set, final rev, final kind, final env]:
         return edit(set, rev, {
           'action': 'add',

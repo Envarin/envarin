@@ -1,6 +1,7 @@
 //! Unix-only local vault for synthetic identities. Root and device secrets are
 //! independently encrypted. The signed directory contains public metadata.
 pub mod backup;
+pub mod incident;
 use super::*;
 use aes_gcm::{
     Aes256Gcm, KeyInit,
@@ -477,6 +478,9 @@ impl Session {
                     return audit::witness(&project, &self.dir, &self.label, input);
                 }
                 return project::agent_request(&project, &self.dir, &self.label, input);
+            }
+            if crate::wire::parse::<Value>(input)?["op"] == "incident_sign" {
+                return incident::sign(&project, input);
             }
             if crate::wire::parse::<Value>(input)?["op"] == "audit_decide" {
                 return audit::authorize(&project, &self.dir, input);

@@ -70,7 +70,7 @@ The [Quarkus extension](integrations/quarkus/README.md) generates a repository c
 
 ## Witness audit history independently
 
-Use the [audit guide](protocol/audit-v1.md) to run a dedicated customer observer, retain signed project history, compare checkpoints offline and require a fresh independent view before validation. See [retention and legal holds](protocol/audit-retention.md) for owner authorization and offline archive checks. The [backup protocol](protocol/backup-v1.md) covers encrypted database recovery and independent rollback checks. [Threshold recovery](protocol/backup-v2.md) supports separate administrators, scheduled capture and isolated exercises.
+Use the [audit guide](protocol/audit-v1.md) to run a dedicated customer observer, retain signed project history, compare checkpoints offline and require a fresh independent view before validation. See [retention and legal holds](protocol/audit-retention.md) for owner authorization and offline archive checks. The [backup protocol](protocol/backup-v1.md) covers encrypted database recovery and independent rollback checks. [Threshold recovery](protocol/backup-v2.md) supports separate administrators, scheduled capture and isolated exercises. See [key epochs](protocol/backup-v2.md#key-epochs-and-migration) for backup key replacement and [configuration rekeying](protocol/configuration-v1.md#re-encrypt-a-configuration-revision) for owner revision migration.
 
 ## Run the customer-operated Agent
 
@@ -112,6 +112,12 @@ python3 -m http.server 8080 --bind 127.0.0.1 --directory build/web
 ```
 
 Open [the local lab](http://127.0.0.1:8080/) and stop the server with Ctrl+C when finished.
+
+## Inspect cryptographic health
+
+Run `crypto-health PROJECT [LOCAL_POLICY_FILE]` from the owner console. The [inventory guide](protocol/crypto-health.md) explains scope, policy overrides, device age and migration coverage.
+
+See [security notifications and incident response](protocol/incidents-v1.md) for scoped health feeds, signed acknowledgements, escalation and verified closure.
 
 ## Reproduce the checks
 

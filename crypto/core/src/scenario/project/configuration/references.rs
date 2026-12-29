@@ -91,6 +91,10 @@ fn active<'a>(
 }
 
 impl Document {
+    pub(super) fn has_reference(&self, env: &str) -> bool {
+        active(&self.links, env).next().is_some()
+    }
+
     pub(super) fn edit_import(&mut self, change: &Edit) -> Result<bool> {
         let (id, env, replacement) = match change {
             Edit::Replace {
@@ -422,6 +426,7 @@ impl Graph {
     }
 
     pub(super) fn edit(mut self, h: &Holder, change: Edit, source: &str) -> Result<Value> {
+        let migrate = matches!(change, Edit::Rekey { migrate: true });
         let scope = match &change {
             Edit::Add { environment, .. }
             | Edit::Replace { environment, .. }
@@ -437,7 +442,7 @@ impl Graph {
         if !doc.edit_import(&change)? {
             doc.edit(change)?;
         }
-        self.finish(h, source, &scope)
+        self.publish(h, source, &scope, migrate)
     }
 
     pub(super) fn restore(mut self, h: &Holder, snapshot: Head) -> Result<Value> {
@@ -498,7 +503,10 @@ impl Graph {
         };
         self.finish(h, "edit", &env)
     }
-    fn finish(mut self, h: &Holder, source: &str, scope: &str) -> Result<Value> {
+    fn finish(self, h: &Holder, source: &str, scope: &str) -> Result<Value> {
+        self.publish(h, source, scope, false)
+    }
+    fn publish(mut self, h: &Holder, source: &str, scope: &str, migrate: bool) -> Result<Value> {
         let mut previous = BTreeMap::new();
         let mut changed = BTreeSet::from([self.target.clone()]);
         for (id, head) in &self.heads {
@@ -546,7 +554,7 @@ impl Graph {
             } else {
                 "resolve"
             };
-            let packet = self.heads[id].next(h, doc, reason)?;
+            let packet = self.heads[id].next(h, doc, reason, migrate && id == &self.target)?;
             let signed: Packet =
                 serde_json::from_value(packet.clone()).map_err(|_| Error::Invalid)?;
             doc.jobs(h, &signed, &mut jobs, &mut digests)?;

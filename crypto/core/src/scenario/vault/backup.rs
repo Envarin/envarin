@@ -92,7 +92,7 @@ pub fn run(args: &[String], input: &mut impl BufRead, output: &mut impl Write) -
     if !audit::uuid(deployment) || !(parent == "initial" || audit::hex(parent)) {
         return Err(Error::Invalid);
     }
-    if matches!(op.as_str(), "v2-verify" | "v2-expire") && rest.is_empty() {
+    if matches!(op.as_str(), "v2-verify" | "v2-expire" | "v2-transition") && rest.is_empty() {
         return threshold::run(args, None, input, output);
     }
     if op == "verify" && rest.is_empty() {
