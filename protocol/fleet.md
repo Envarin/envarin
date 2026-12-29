@@ -2,9 +2,11 @@
 
 An environment owner can approve one measurement transition for multiple devices, release a canary first and stop later waves when the fleet stops reporting healthy boots. Envarin authorizes the measurement change. The customer's deployment tooling installs the verifier packet and OS image.
 
+For customer-controlled releases, use [independent wave governance](governance.md). Append the policy file when creating the rollout and configure each verifier before deploying. The following example describes automatic coordinator-managed waves.
+
 ## Prepare the inventory
 
-Use matching client and server builds through migration V17. Start a new backup chain. Each target must have an active [enrollment](workload-trust.md) with an independent verifier, current measurement, matching ordered SHA-256 PCR selection and a unique device pin and AK. Follow the [mTLS guide](../integrations/protection/ROLLOUT.md). Test the local unlock policy with the replacement image. Allow for reboot and network delays when setting silence windows.
+Use matching client and server builds through migration V18. Start a new backup chain. Each target must have an active [enrollment](workload-trust.md) with an independent verifier, current measurement, matching ordered SHA-256 PCR selection and a unique device pin and AK. Follow the [mTLS guide](../integrations/protection/ROLLOUT.md). Test the local unlock policy with the replacement image. Allow for reboot and network delays when setting silence windows.
 
 Select the owner's membership and use its environment owner device. SET is an owned configuration set in the project. Fleet definitions and rollout reservations are shared between sets in ENV. Use opaque labels without sensitive information. The API sees the catalog, identities, public measurements and operation timing.
 
@@ -49,4 +51,4 @@ fleet-control SET ENV cancel ROLLOUT HEAD
 
 Resume requires an unexpired plan and intact devices. It resets the wave timer and requires fresh observations from previously promoted members. Cancel is terminal and frees reservations. Neither operation unwinds an already issued stage, adds time to its signed cutoff, reinstates suspended devices or revokes an exported file. If a staged device needs recovery, follow the owner-approved replacement procedure. After a restore reconcile verifier markers with witnessed events, then reattest before advancing.
 
-The customer must trust the coordinator to enforce timing and wave order. It holds pre-signed packets for later waves. Confirm the release independently before installing a verifier packet. Witnessed history and matching recovery tooling make missing or modified fleet records detectable against the customer's checkpoint.
+Without an independent policy the customer must trust the coordinator to enforce timing and wave order. It holds pre-signed packets for later waves. Confirm the release independently before installing a verifier packet. Witnessed history and matching recovery tooling make missing or modified fleet records detectable against the customer's checkpoint.

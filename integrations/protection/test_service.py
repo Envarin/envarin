@@ -54,7 +54,7 @@ def credentials(home):
     return settings("server","client"),settings("client","server")
 
 
-def install(home, packet):
+def install(home, packet, governance=None):
     server, client = credentials(home)
     owner = packet["owner"]
     keys = {k:owner["signing"][k] for k in ("ed25519","ml_dsa_65")}
@@ -64,6 +64,10 @@ def install(home, packet):
     server.update(roots=str(home/"ca"),crls=str(home/"crls"),record=str(home/"record"),
                   signer=str(home/"signer"),state=str(home/"state"),baseline=str(home/"baseline"),
                   owner_pin=v.b64(v.sha(compact([keys,owner["encryption"]]))),baseline_id=packet["fields"][3])
+    if governance:
+        for name in ("governance", "authorization"):
+            v.write(home/name, compact(governance[name]))
+            server[name] = str(home/name)
     client.update(log=str(home/"events"))
     v.write(home/"baseline",compact(packet))
     v.write(home/"server.json",compact(server))

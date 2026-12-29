@@ -18,6 +18,7 @@ from types import SimpleNamespace
 from uuid import UUID
 
 from cryptography.hazmat.primitives.asymmetric import ed25519, mldsa
+import governance as g
 import verifier as v
 from verifier import require
 
@@ -73,6 +74,18 @@ class Baseline:
         require(self.state.is_dir() and self.state.stat().st_mode & 0o077 == 0)
         self.marker = self.state / cfg.baseline_id
         self.lock = threading.Lock()
+        self.governed = hasattr(cfg, "governance")
+        if self.governed:
+            policy = g.load(cfg.governance)
+            require(len(f) == 18 and policy[3] == pin)
+            permit = g.load(cfg.authorization)
+            r = permit["report"]
+            # Recheck the signed permit on every restart. A promoted image
+            # stays pinned after expiry, but first adoption requires a live permit.
+            g.validate(policy, permit, int(r[6]) if self.marker.exists() else int(time.time()))
+            require(g.digest(f) in permit["plan"][12+int(r[4]):12+int(r[5])])
+            self.plan_hash, self.expires = r[2], int(r[7])
+            self.observation = self.state / (cfg.baseline_id+".health")
 
     def allowed(self, digest):
         f = self.fields
@@ -81,6 +94,8 @@ class Baseline:
         now = time.time()
         if self.marker.exists():
             return v.read(self.marker) == digest.encode() and digest == f[15]
+        if self.governed and digest == f[15] and now >= self.expires:
+            return False
         return now < int(f[17]) and (digest == f[10] or (now >= int(f[16]) and digest == f[15]))
 
     def check(self, record, digest):
@@ -99,6 +114,13 @@ class Baseline:
                     os.fsync(fd)
                 finally:
                     os.close(fd)
+            if self.governed and digest == self.fields[15]:
+                now = int(time.time())
+                first = int(self.marker.stat().st_mtime)
+                require(first <= now)
+                data = [g.digest(self.fields), str(first), str(now)]
+                signature = key.sign(compact([g.OBSERVE, self.plan_hash, *data]))
+                g.store(self.observation, [*data, v.b64(signature)])
 
 
 def context(cfg, serving):
@@ -216,6 +238,8 @@ def profile(path, serving):
     if serving:
         paths.update({"roots", "crls", "signer", "record", "baseline", "state"})
         settings.update({"owner_pin", "baseline_id"})
+        if "governance" in cfg or "authorization" in cfg:
+            paths.update({"governance", "authorization"})
         if "chain" in cfg:
             paths.add("chain")
     else:

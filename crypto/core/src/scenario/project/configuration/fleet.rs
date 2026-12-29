@@ -24,6 +24,7 @@ pub(super) struct Inputs {
     group: Signed,
     baseline: Signed,
     devices: Vec<Device>,
+    governance: Option<Vec<String>>,
 }
 
 fn sign(h: &Holder, domain: &str, fields: Vec<String>) -> Result<Signed> {
@@ -43,6 +44,7 @@ pub(super) fn prepare(
 ) -> Result<Value> {
     ensure((6..=37).contains(&fields.len()))?;
     let mut stages = Vec::new();
+    let mut governance = None;
     if let Some(inputs) = inputs {
         ensure(fields.len() == 12 && fields[3] == "rollout")?;
         verify(h, DOMAIN, &inputs.group)?;
@@ -81,6 +83,16 @@ pub(super) fn prepare(
             fields.push(fingerprint(&f)?);
             stages.push(sign(h, "workload-trust", f)?);
         }
+        governance = inputs.governance;
+        if let Some(policy) = &governance {
+            ensure(
+                (8..=38).contains(&policy.len())
+                    && policy[0] == "envarin.fleet/policy-v1"
+                    && policy[1..3] == fields[..2]
+                    && policy[3] == fingerprint(&(h.0.public(), h.1.public()))?,
+            )?;
+            fields.push(fingerprint(policy)?);
+        }
     } else {
         ensure(matches!(
             fields[3].as_str(),
@@ -90,6 +102,9 @@ pub(super) fn prepare(
     let mut doc = serde_json::to_value(sign(h, DOMAIN, fields)?).map_err(|_| Error::Invalid)?;
     if !stages.is_empty() {
         doc["stages"] = json!(stages);
+    }
+    if let Some(policy) = governance {
+        doc["governance"] = json!(policy);
     }
     Ok(doc)
 }
@@ -124,6 +139,7 @@ mod tests {
             let current =
                 words("p e target prior initial ci subject pin ak 7 old 45 ci 300 verifier");
             Ok(Inputs {
+                governance: None,
                 group: sign(&owner, DOMAIN, words("p e g group test target"))?,
                 baseline: sign(&owner, DOMAIN, words("p e b baseline release 7 old new"))?,
                 devices: vec![Device {
@@ -132,6 +148,16 @@ mod tests {
                 }],
             })
         };
+        let mut governed = inputs()?;
+        let mut policy = words("envarin.fleet/policy-v1 p e pin controller 1 id admin");
+        governed.governance = Some(policy.clone());
+        assert!(prepare(&owner, plan.clone(), Some(governed)).is_err());
+        policy[3] = fingerprint(&(owner.0.public(), owner.1.public()))?;
+        let mut governed = inputs()?;
+        governed.governance = Some(policy.clone());
+        let signed = prepare(&owner, plan.clone(), Some(governed))?;
+        assert_eq!(signed["fields"][13], fingerprint(&policy)?);
+        assert_eq!(signed["governance"], json!(policy));
         let approved = prepare(&owner, plan.clone(), Some(inputs()?))?;
         let stage: Signed = serde_json::from_value(approved["stages"][0].clone()).unwrap();
         assert_eq!(stage.fields[4], "prior");

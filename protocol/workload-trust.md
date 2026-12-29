@@ -10,7 +10,7 @@ This proof of concept pins an RSA AK and the composite measurement of selected S
 
 ## Enroll a deployment
 
-Use the matching server at migration V17. Start with a new test environment. Follow [protected device provisioning](../integrations/protection/README.md) to create the device. Retain the directory and independently verify the public fingerprint. A local unlock provider such as Azure Key Vault can be used alongside an independent TPM AK.
+Use the matching server at migration V18. Start with a new test environment. Follow [protected device provisioning](../integrations/protection/README.md) to create the device. Retain the directory and independently verify the public fingerprint. A local unlock provider such as Azure Key Vault can be used alongside an independent TPM AK.
 
 **The first deployment enrollment enables the workload allowlist across the environment immediately.** Existing deployments without a matching target, service identity and device pin lose access. Plan the rollout before enabling this in a shared environment. There is no password or policy bypass. Environments without any trust records continue to use existing release authorization.
 
@@ -99,4 +99,4 @@ Authenticated measurement drift suspends the target immediately. Malformed or re
 3. Run `trust-device SET ENV TARGET PREVIOUS_ID NEW_FILE`. Use the latest state ID, including any suspension. The server rejects stale predecessors and reuse of either historical key in the environment. The previous enrollment and its tickets immediately cease to authorize access.
 4. Reissue affected Agent jobs or CI grants for the new device. Re-establish witness checkpoints from independently trusted history. For deployments, publish fresh encrypted releases for the new device on each affected set. Confirm successful verification and encrypted reports before retiring the old infrastructure. An additional target with its own keys can be staged before a planned cutover.
 
-Enrollment, suspension evidence and replacement records remain in witnessed history. A matching V17 backup includes these permanent decisions and excludes pending challenges, tickets and last-seen timestamps. After recovery the deadline falls back to original enrollment time. An overdue device needs replacement even if it recently checked in before backup. See the server checkout's `federation/README.md` for deployment permissions and the isolated integration lab.
+Enrollment, suspension evidence and replacement records remain in witnessed history. A matching V18 backup includes these permanent decisions and excludes pending challenges, tickets and last-seen timestamps. After recovery the deadline falls back to original enrollment time. An overdue device needs replacement even if it recently checked in before backup. See the server checkout's `federation/README.md` for deployment permissions and the isolated integration lab.

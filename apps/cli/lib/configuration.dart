@@ -48,7 +48,8 @@ releases SET | withdraw SET RELEASE | reports SET RELEASE RECEIPT
 trust-list SET ENV | trust-device SET ENV TARGET initial|PREVIOUS_ID FILE [SIGNED_FILE]
 fleet-baseline SET ENV LABEL PCRS FROM_DIGEST TO_DIGEST
 fleet-group SET ENV LABEL TARGET[,TARGET...]
-fleet-rollout SET ENV GROUP BASELINE CANARIES BATCH SOAK_SECONDS TIMEOUT_SECONDS START_EPOCH RETIRE_EPOCH
+fleet-rollout SET ENV GROUP BASELINE CANARIES BATCH SOAK_SECONDS TIMEOUT_SECONDS START_EPOCH RETIRE_EPOCH [POLICY_FILE]
+fleet-request SET ENV ROLLOUT FILE | fleet-authorize SET ENV ROLLOUT PERMIT_FILE
 fleet-health SET ENV|all | fleet-export SET ENV ROLLOUT TARGET SIGNED_FILE
 fleet-control SET ENV pause|resume|cancel ROLLOUT HEAD
 Use the UUID of an environment or the literal base. Refresh shares after each edit.
@@ -663,6 +664,26 @@ extension Configuration on Administration {
           'target': target,
           'environment': env,
         };
+      case [final command, final set, final env, final plan, final file]
+          when command == 'fleet-request' || command == 'fleet-authorize':
+        final route =
+            'fleet/sets/$set/environments/$env/rollouts/$plan/governance';
+        if (command == 'fleet-request') {
+          final request = await api('GET', route);
+          await savePrivate(file, jsonEncode(request));
+          return {
+            'id': plan,
+            'head': request['head'],
+            'released': request['released'],
+          };
+        }
+        final permit = File(file);
+        if (await permit.length() > 65536) throw const Rejected();
+        return api(
+          'POST',
+          route,
+          jsonDecode(await permit.readAsString()) as Json,
+        );
       case ['fleet-health', final set, 'all']:
         final project = (await head(set))['project'] as String;
         final environments =
@@ -717,18 +738,20 @@ extension Configuration on Administration {
           ):
             action = ['baseline', label, pcrs, from, to];
           case (
-            'fleet-rollout',
-            [
-              final group,
-              final baseline,
-              final canaries,
-              final batch,
-              final soak,
-              final timeout,
-              final start,
-              final retire,
-            ],
-          ):
+                'fleet-rollout',
+                [
+                  final group,
+                  final baseline,
+                  final canaries,
+                  final batch,
+                  final soak,
+                  final timeout,
+                  final start,
+                  final retire,
+                  ...final policy,
+                ],
+              )
+              when policy.length <= 1:
             action = [
               'rollout',
               group,
@@ -741,6 +764,13 @@ extension Configuration on Administration {
               retire,
             ];
             inputs = await api('GET', '$path/prepare/$group/$baseline') as Json;
+            if (inputs.remove('governance') != null) throw const Rejected();
+            if (policy.isNotEmpty) {
+              final file = File(policy.single);
+              if (await file.length() > 8192) throw const Rejected();
+              inputs['governance'] =
+                  jsonDecode(await file.readAsString()) as List;
+            }
           case ('fleet-control', [final op, final plan, final previous])
               when const ['pause', 'resume', 'cancel'].contains(op):
             action = [op, plan, previous];
