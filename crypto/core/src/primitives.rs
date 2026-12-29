@@ -75,8 +75,8 @@ pub fn verify(pk: &str, data: &impl Serialize, sig: &str) -> Result<()> {
 #[derive(Serialize, Deserialize, Clone)]
 #[serde(deny_unknown_fields)]
 pub struct Envelope {
-    encapsulation: String,
-    ciphertext: String,
+    pub(crate) encapsulation: String,
+    pub(crate) ciphertext: String,
 }
 pub fn wrap(recipient: &str, context: &impl Serialize, plaintext: &[u8]) -> Result<Envelope> {
     let pk = Public::from_bytes(&decode(recipient)?).map_err(|_| Error::Recipient)?;

@@ -9,6 +9,9 @@ import 'package:envarin_crypto/scenario.dart';
 
 import 'identity.dart';
 
+part 'admin.dart';
+part 'configuration.dart';
+
 const _client = 'envarin-cli';
 String _encode(List<int> data) => base64UrlEncode(data).replaceAll('=', '');
 String _random() {
@@ -143,6 +146,9 @@ class Connection {
     if (!path.startsWith('/v1/') || path.contains('..'))
       throw ArgumentError('API path');
     final req = await _http.openUrl(method, api.replace(path: path));
+    // Terminal reads may block between commands while the server restarts.
+    // Avoid reusing a stale connection or retrying a state-changing operation.
+    req.persistentConnection = false;
     req.followRedirects = false;
     req.headers.set('Authorization', 'Bearer $_bearer');
     if (relationship != null)
@@ -212,6 +218,7 @@ Future<void> connect(List<String> args) async {
       Uri.parse(args.last),
     );
     const format = JsonEncoder.withIndent('  ');
+    final admin = Administration(connection);
     final choices = <String>[];
     String? current;
     Future<void> list() async {
@@ -226,6 +233,7 @@ Future<void> connect(List<String> args) async {
     }
 
     await list();
+    stdout.writeln('Enter help for administration and configuration commands.');
     stdout.writeln(
       'Commands: list | enroll <number> <directory> <device> | switch <number> <directory> <device> | devices | revoke <device UUID> | quit',
     );
@@ -252,6 +260,7 @@ Future<void> connect(List<String> args) async {
             rootPassword: root,
           );
           final result = await connection.select(id, proof);
+          admin.bind(result, Directory(words[2]), words[3]);
           current = id;
           stdout.writeln(format.convert(result));
         } else if (current != null && words.first == 'devices') {
@@ -273,11 +282,27 @@ Future<void> connect(List<String> args) async {
           );
           await list();
         } else {
-          stderr.writeln('Choose a listed identity or check the command.');
+          final result = await admin.run(
+            words,
+            (prompt) => readLabPassword(prompt),
+          );
+          stdout.writeln(
+            result == null
+                ? 'Done'
+                : result is String
+                ? result
+                : format.convert(result),
+          );
+          if (['organization', 'personal', 'join'].contains(words.first))
+            await list();
         }
       } on ApiError catch (e) {
         if (e.status == 401) rethrow;
-        stderr.writeln('Server declined request (HTTP ${e.status}).');
+        stderr.writeln(
+          e.status == 409
+              ? 'Conflict. Check the current revision, grant or workflow state.'
+              : 'Server declined request (HTTP ${e.status}).',
+        );
       } on Object {
         stderr.writeln(
           'Check the relationship, local vault, command and passwords.',

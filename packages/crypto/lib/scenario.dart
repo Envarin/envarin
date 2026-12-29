@@ -1,5 +1,6 @@
 /// Native test transport. Each process owns one relationship root or device.
-/// Vault unlock secrets use a private stdin preamble. JSON responses are redacted.
+/// Vault unlock secrets use a private stdin preamble. Local configuration
+/// responses can include plaintext. Never log the request or response stream.
 library;
 
 import 'dart:async';

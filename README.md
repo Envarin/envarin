@@ -44,6 +44,14 @@ python3 examples/lab/run.py --client ../envarin --interactive
 
 For an existing lab with a trusted issuer and API, use `./scripts/connect.sh <issuer> <API-origin>`. Read the [member-v1 guide](protocol/member-v1.md) for enrollment, switching, revocation and trust boundaries. This native profile does not change the Flutter demo.
 
+## Administer projects and approve a recipient
+
+Start the empty three-account lab from a matching Community server checkout with `python3 examples/lab/run.py --client ../envarin --workspace`. Follow `examples/lab/administration.md` there and enter `help` in the connected CLI. The [project profile](protocol/project-v1.md) binds manual verification and approval to an exact environment, identity, device and encrypted revision. The holder rewraps one key. The recipient returns a signed acknowledgment after local decryption.
+
+## Manage encrypted configuration
+
+After provisioning, use the [configuration profile](protocol/configuration-v1.md) in the connected native CLI. Follow `examples/lab/configuration.md` in the matching server checkout. The owner can create a set, define base entries and environment overrides, inspect historical revisions and share an encrypted view with a verified device. A write-only recipient can submit a replacement for owner review. Each edit requires an explicit refresh of shares.
+
 ## Try the Flutter lab
 
 On a Mac with Xcode and Flutter installed, build the local app for the host CPU. The build script verifies the local signature and runs the packaged app’s self-test. Open **Envarin Lab** and select **Run experiment**.

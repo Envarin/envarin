@@ -1,0 +1,749 @@
+//! Owner revisions and least-privilege recipient views are independently
+//! encrypted. A replacement proposal only contains a newly supplied value.
+use super::{Holder, Record, VERSION as PROJECT};
+use crate::scenario::{PublicKeys, Signatures, check_both};
+use crate::{Error, Result, primitives::*};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use std::collections::BTreeMap;
+use zeroize::Zeroizing;
+
+const VERSION: &str = "envarin.poc/config-v1";
+const MAX: usize = 48 * 1024;
+
+fn ensure(valid: bool) -> Result<()> {
+    if valid { Ok(()) } else { Err(Error::Denied) }
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Packet {
+    context: Vec<String>,
+    envelope: Envelope,
+    signature: Signatures,
+}
+
+impl Packet {
+    fn seal<T: Serialize>(
+        holder: &Holder,
+        recipient: &str,
+        purpose: &str,
+        context: Vec<String>,
+        plain: &T,
+    ) -> Result<Self> {
+        let raw = Zeroizing::new(bytes(plain)?);
+        if raw.len() > MAX {
+            return Err(Error::Invalid);
+        }
+        let envelope = wrap(recipient, &(VERSION, purpose, &context), &raw)?;
+        let signature = holder.0.sign(&(
+            VERSION,
+            purpose,
+            &context,
+            &envelope.encapsulation,
+            &envelope.ciphertext,
+        ))?;
+        Ok(Self {
+            context,
+            envelope,
+            signature,
+        })
+    }
+    fn check(&self, keys: &PublicKeys, purpose: &str) -> Result<()> {
+        check_both(
+            keys,
+            &(
+                VERSION,
+                purpose,
+                &self.context,
+                &self.envelope.encapsulation,
+                &self.envelope.ciphertext,
+            ),
+            &self.signature,
+        )
+    }
+    fn open<T: serde::de::DeserializeOwned>(&self, holder: &Holder, purpose: &str) -> Result<T> {
+        let plain = holder
+            .1
+            .open(&self.envelope, &(VERSION, purpose, &self.context))?;
+        crate::wire::parse(&plain)
+    }
+    fn digest(&self) -> Result<String> {
+        fingerprint(&(
+            &self.context,
+            &self.envelope.encapsulation,
+            &self.envelope.ciphertext,
+        ))
+    }
+}
+
+#[derive(Serialize, Deserialize, PartialEq, Eq, Clone, Copy)]
+#[serde(rename_all = "lowercase")]
+enum Kind {
+    Config,
+    Secret,
+}
+impl Kind {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Config => "config",
+            Self::Secret => "secret",
+        }
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum Declaration {
+    Inherit,
+    Exclude,
+    Override(String),
+}
+#[derive(Serialize, Deserialize)]
+struct Entry {
+    kind: Kind,
+    name: String,
+    base: Option<String>,
+    environments: BTreeMap<String, Declaration>,
+}
+#[derive(Serialize, Deserialize)]
+struct Document {
+    title: String,
+    entries: BTreeMap<String, Entry>,
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
+enum Edit {
+    Add {
+        kind: Kind,
+        name: String,
+        environment: String,
+        value: String,
+    },
+    Replace {
+        entry: String,
+        environment: String,
+        value: String,
+    },
+    Inherit {
+        entry: String,
+        environment: String,
+    },
+    Exclude {
+        entry: String,
+        environment: String,
+    },
+    Rename {
+        entry: String,
+        name: String,
+    },
+    Delete {
+        entry: String,
+    },
+}
+
+impl Document {
+    fn validate(&self) -> Result<()> {
+        ensure(
+            !self.title.trim().is_empty() && self.title.len() <= 128 && self.entries.len() <= 256,
+        )?;
+        let mut names = std::collections::BTreeSet::new();
+        for entry in self.entries.values() {
+            ensure(
+                names.insert(&entry.name)
+                    && !entry.name.is_empty()
+                    && entry.name.len() <= 128
+                    && entry.name.bytes().enumerate().all(|(i, b)| {
+                        b == b'_' || b.is_ascii_alphabetic() || (i > 0 && b.is_ascii_digit())
+                    }),
+            )?;
+        }
+        Ok(())
+    }
+    fn entry(&mut self, id: &str) -> Result<&mut Entry> {
+        self.entries.get_mut(id).ok_or(Error::Invalid)
+    }
+    fn edit(&mut self, change: Edit) -> Result<()> {
+        match change {
+            Edit::Add {
+                kind,
+                name,
+                environment,
+                value,
+            } => {
+                let mut entry = Entry {
+                    kind,
+                    name,
+                    base: None,
+                    environments: BTreeMap::new(),
+                };
+                if environment == "base" {
+                    entry.base = Some(value);
+                } else {
+                    entry
+                        .environments
+                        .insert(environment, Declaration::Override(value));
+                }
+                let id = format!("{:032x}", u128::from_le_bytes(*random()?));
+                ensure(self.entries.insert(id, entry).is_none())?;
+            }
+            Edit::Replace {
+                entry,
+                environment,
+                value,
+            } => {
+                let e = self.entry(&entry)?;
+                if environment == "base" {
+                    e.base = Some(value);
+                } else {
+                    e.environments
+                        .insert(environment, Declaration::Override(value));
+                }
+            }
+            Edit::Inherit { entry, environment } => {
+                let e = self.entry(&entry)?;
+                ensure(environment != "base" && e.base.is_some())?;
+                e.environments.insert(environment, Declaration::Inherit);
+            }
+            Edit::Exclude { entry, environment } => {
+                ensure(environment != "base")?;
+                self.entry(&entry)?
+                    .environments
+                    .insert(environment, Declaration::Exclude);
+            }
+            Edit::Rename { entry, name } => self.entry(&entry)?.name = name,
+            Edit::Delete { entry } => ensure(self.entries.remove(&entry).is_some())?,
+        }
+        self.validate()
+    }
+    fn view(&self, env: &str, rights: Option<&str>) -> Value {
+        let mut entries = Vec::new();
+        for (id, e) in &self.entries {
+            let permits =
+                |permission: &str| rights.is_none_or(|r| r.split(',').any(|p| p == permission));
+            let read = permits(&format!("{}.read", e.kind.name()));
+            if !(read || e.kind == Kind::Secret && permits("secret.name")) {
+                continue;
+            }
+            let (origin, value) = if env == "base" {
+                ("base", e.base.as_ref())
+            } else {
+                match e.environments.get(env) {
+                    Some(Declaration::Override(v)) => ("override", Some(v)),
+                    Some(Declaration::Exclude) => ("excluded", None),
+                    Some(Declaration::Inherit) => ("inherited", e.base.as_ref()),
+                    None if e.kind == Kind::Config && e.base.is_some() => ("base", e.base.as_ref()),
+                    None => ("unset", None),
+                }
+            };
+            // Only the owner sees declarations that are absent in the effective view.
+            if rights.is_some() && value.is_none() {
+                continue;
+            }
+            let mut item = json!({"id":id,"kind":e.kind,"name":e.name,"origin":origin});
+            if read && let Some(v) = value {
+                item["value"] = json!(v);
+            }
+            entries.push(item);
+        }
+        if rights.is_some() {
+            json!({"entries":entries})
+        } else {
+            json!({"title":self.title,"entries":entries})
+        }
+    }
+}
+
+fn display(mut view: Value, reveal: bool) -> Result<Value> {
+    for row in view["entries"].as_array_mut().ok_or(Error::Invalid)? {
+        if row["kind"] == "secret"
+            && !reveal
+            && let Some(obj) = row.as_object_mut()
+            && obj.remove("value").is_some()
+        {
+            obj.insert("redacted".into(), json!(true));
+        }
+    }
+    Ok(view)
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Head {
+    project: String,
+    set: String,
+    revision: u32,
+    packet: Packet,
+}
+impl Head {
+    fn open(&self, h: &Holder) -> Result<Document> {
+        let c = &self.packet.context;
+        ensure(
+            c.len() == 6
+                && c[0] == self.project
+                && c[1] == self.set
+                && c[2] == self.revision.to_string()
+                && c[3] == pin(h)?,
+        )?;
+        self.packet.check(&h.0.public(), "revision")?;
+        self.packet.open(h, "revision")
+    }
+    fn next(&self, h: &Holder, doc: &Document, source: &str) -> Result<Value> {
+        let version = self.revision.checked_add(1).ok_or(Error::Invalid)?;
+        revision(
+            h,
+            &self.project,
+            &self.set,
+            version,
+            &self.packet.digest()?,
+            source,
+            doc,
+        )
+    }
+}
+fn pin(h: &Holder) -> Result<String> {
+    fingerprint(&(h.0.public(), h.1.public()))
+}
+fn revision(
+    h: &Holder,
+    project: &str,
+    set: &str,
+    version: u32,
+    parent: &str,
+    source: &str,
+    doc: &Document,
+) -> Result<Value> {
+    doc.validate()?;
+    let context = vec![
+        project.into(),
+        set.into(),
+        version.to_string(),
+        pin(h)?,
+        parent.into(),
+        source.into(),
+    ];
+    Ok(json!(Packet::seal(
+        h,
+        &h.1.public(),
+        "revision",
+        context,
+        doc
+    )?))
+}
+
+// Bind every projected view and proposal to the separately checked project code.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Access {
+    record: Record,
+    expected: String,
+}
+impl Access {
+    fn validate(&self, h: &Holder, root: &PublicKeys, owner: bool) -> Result<()> {
+        let r = &self.record;
+        let b = &r.binding;
+        ensure(
+            b[2] == r.owner.pin()?
+                && b[10] == r.recipient.pin()?
+                && b[2] != b[10]
+                && b[11] == "consume"
+                && b[12] == "1"
+                && fingerprint(&(PROJECT, "verify", b))? == self.expected,
+        )?;
+        if owner {
+            ensure(b[2] == pin(h)?)?;
+        } else {
+            ensure(b[10] == pin(h)? && b[8] == fingerprint(root)?)?;
+        }
+        let key = &r.owner.signing;
+        check_both(
+            key,
+            &(PROJECT, "verify", &self.expected),
+            r.verification.as_ref().ok_or(Error::Denied)?,
+        )?;
+        check_both(
+            key,
+            &(PROJECT, "approve", &self.expected),
+            r.approval.as_ref().ok_or(Error::Denied)?,
+        )?;
+        let grant = r.grant.as_ref().ok_or(Error::Denied)?;
+        check_both(
+            key,
+            &(PROJECT, "provision", &self.expected, &grant.envelope),
+            &grant.signature,
+        )
+    }
+    fn check_view(&self, packet: &Packet, set: &str) -> Result<()> {
+        let c = &packet.context;
+        let b = &self.record.binding;
+        ensure(
+            c.len() == 7 && c[0] == b[0] && c[1] == set && c[3] == b[3] && c[4] == self.expected,
+        )?;
+        packet.check(&self.record.owner.signing, "view")
+    }
+}
+
+fn rights_valid(rights: &str) -> bool {
+    let mut previous = "";
+    for item in rights.split(',') {
+        if item <= previous
+            || !matches!(
+                item,
+                "config.read" | "config.write" | "secret.name" | "secret.read" | "secret.write"
+            )
+        {
+            return false;
+        }
+        previous = item;
+    }
+    true
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Replacement {
+    entry: String,
+    value: String,
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
+enum Command {
+    New {
+        project: String,
+        set: String,
+        title: String,
+    },
+    Edit {
+        head: Head,
+        change: Edit,
+    },
+    Show {
+        head: Head,
+        environment: String,
+        reveal: bool,
+    },
+    Share {
+        head: Head,
+        access: Box<Access>,
+        rights: String,
+        grant: String,
+    },
+    Read {
+        access: Box<Access>,
+        set: String,
+        view: Packet,
+        reveal: bool,
+    },
+    Propose {
+        access: Box<Access>,
+        set: String,
+        view: Packet,
+        kind: Kind,
+        proposal: String,
+        entry: String,
+        value: String,
+    },
+    Review {
+        head: Head,
+        access: Box<Access>,
+        view: Packet,
+        proposal: Packet,
+        id: String,
+        apply: bool,
+        reveal: bool,
+    },
+}
+pub(super) fn execute(operation: &Value, h: &Holder, root: &PublicKeys) -> Result<Value> {
+    let command: Command = serde_json::from_value(operation.clone()).map_err(|_| Error::Invalid)?;
+    command.execute(h, root)
+}
+impl Command {
+    fn execute(self, h: &Holder, root: &PublicKeys) -> Result<Value> {
+        match self {
+            Self::New {
+                project,
+                set,
+                title,
+            } => revision(
+                h,
+                &project,
+                &set,
+                1,
+                "initial",
+                "edit",
+                &Document {
+                    title,
+                    entries: BTreeMap::new(),
+                },
+            ),
+            Self::Edit { head, change } => {
+                let mut doc = head.open(h)?;
+                doc.edit(change)?;
+                head.next(h, &doc, "edit")
+            }
+            Self::Show {
+                head,
+                environment,
+                reveal,
+            } => display(head.open(h)?.view(&environment, None), reveal),
+            Self::Share {
+                head,
+                access,
+                rights,
+                grant,
+            } => {
+                access.validate(h, root, true)?;
+                let b = &access.record.binding;
+                ensure(head.project == b[0] && rights_valid(&rights))?;
+                let view = head.open(h)?.view(&b[1], Some(&rights));
+                let context = vec![
+                    head.project,
+                    head.set,
+                    head.revision.to_string(),
+                    b[3].clone(),
+                    access.expected,
+                    rights,
+                    grant,
+                ];
+                Ok(json!(Packet::seal(
+                    h,
+                    &access.record.recipient.encryption,
+                    "view",
+                    context,
+                    &view
+                )?))
+            }
+            Self::Read {
+                access,
+                set,
+                view,
+                reveal,
+            } => {
+                access.validate(h, root, false)?;
+                access.check_view(&view, &set)?;
+                ensure(
+                    view.context[5]
+                        .split(',')
+                        .any(|r| r.ends_with(".read") || r == "secret.name"),
+                )?;
+                display(view.open(h, "view")?, reveal)
+            }
+            Self::Propose {
+                access,
+                set,
+                view,
+                kind,
+                proposal,
+                entry,
+                value,
+            } => {
+                access.validate(h, root, false)?;
+                access.check_view(&view, &set)?;
+                ensure(
+                    view.context[5]
+                        .split(',')
+                        .any(|r| r == format!("{}.write", kind.name())),
+                )?;
+                let mut context = view.context;
+                context.extend([kind.name().into(), proposal]);
+                Ok(json!(Packet::seal(
+                    h,
+                    &access.record.owner.encryption,
+                    "proposal",
+                    context,
+                    &Replacement { entry, value }
+                )?))
+            }
+            Self::Review {
+                head,
+                access,
+                view,
+                proposal,
+                id,
+                apply,
+                reveal,
+            } => {
+                access.validate(h, root, true)?;
+                access.check_view(&view, &head.set)?;
+                let c = &proposal.context;
+                ensure(
+                    c.len() == 9
+                        && c[..7] == view.context
+                        && c[0] == head.project
+                        && c[2] == head.revision.to_string()
+                        && c[8] == id,
+                )?;
+                proposal.check(&access.record.recipient.signing, "proposal")?;
+                let change: Replacement = proposal.open(h, "proposal")?;
+                let mut doc = head.open(h)?;
+                let e = doc.entry(&change.entry)?;
+                ensure(
+                    c[7] == e.kind.name()
+                        && c[5]
+                            .split(',')
+                            .any(|r| r == format!("{}.write", e.kind.name())),
+                )?;
+                if !apply {
+                    let mut result = json!({"name":e.name,"kind":e.kind,"entry":change.entry,"environment":access.record.binding[1]});
+                    if reveal || e.kind == Kind::Config {
+                        result["proposed"] = json!(change.value);
+                    }
+                    return Ok(result);
+                }
+                doc.edit(Edit::Replace {
+                    entry: change.entry,
+                    environment: access.record.binding[1].clone(),
+                    value: change.value,
+                })?;
+                head.next(h, &doc, &id)
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::scenario::DualAuthor;
+
+    fn sample() -> Document {
+        let entry = |name: &str, kind| Entry {
+            name: name.into(),
+            kind,
+            base: Some(format!("base-{name}")),
+            environments: BTreeMap::new(),
+        };
+        Document {
+            title: "owner only".into(),
+            entries: BTreeMap::from([
+                ("a".into(), entry("HOST", Kind::Config)),
+                ("b".into(), entry("TOKEN", Kind::Secret)),
+            ]),
+        }
+    }
+
+    #[test]
+    fn projections_omit_ungranted_fields_before_encryption() -> Result<()> {
+        let mut doc = sample();
+        let rights = Some("config.read,secret.read");
+        assert_eq!(
+            doc.view("prod", rights),
+            json!({"entries":[
+                {"id":"a","kind":"config","name":"HOST","origin":"base","value":"base-HOST"}
+            ]})
+        );
+        doc.edit(Edit::Inherit {
+            entry: "b".into(),
+            environment: "prod".into(),
+        })?;
+        doc.edit(Edit::Exclude {
+            entry: "a".into(),
+            environment: "prod".into(),
+        })?;
+        assert_eq!(
+            doc.view("prod", Some("config.read,secret.name")),
+            json!({"entries":[
+                {"id":"b","kind":"secret","name":"TOKEN","origin":"inherited"}
+            ]})
+        );
+        assert_eq!(
+            doc.view("prod", Some("config.write,secret.write")),
+            json!({"entries":[]})
+        );
+        assert_eq!(
+            doc.view("prod", rights)["entries"][0]["value"],
+            "base-TOKEN"
+        );
+        doc.edit(Edit::Replace {
+            entry: "b".into(),
+            environment: "prod".into(),
+            value: String::new(),
+        })?;
+        assert_eq!(doc.view("prod", rights)["entries"][0]["value"], "");
+        assert_eq!(doc.view("dev", Some("secret.read")), json!({"entries":[]}));
+        assert_eq!(doc.view("base", None)["entries"][1]["value"], "base-TOKEN");
+        Ok(())
+    }
+
+    #[test]
+    fn ambiguous_entries_and_invalid_permissions_are_rejected() {
+        for name in ["TOKEN", "1PORT", "BAD NAME", "", "PORT=20"] {
+            assert!(
+                sample()
+                    .edit(Edit::Rename {
+                        entry: "a".into(),
+                        name: name.into()
+                    })
+                    .is_err()
+            );
+        }
+        let mut doc = sample();
+        doc.entry("a").unwrap().base = None;
+        assert!(
+            doc.edit(Edit::Inherit {
+                entry: "a".into(),
+                environment: "test".into()
+            })
+            .is_err()
+        );
+        assert!(
+            doc.edit(Edit::Exclude {
+                entry: "b".into(),
+                environment: "base".into()
+            })
+            .is_err()
+        );
+        for rights in [
+            "",
+            "secret.*",
+            "config.read,",
+            "secret.write,secret.write",
+            "secret.read,config.read",
+        ] {
+            assert!(!rights_valid(rights));
+        }
+        assert!(rights_valid("config.read,secret.name,secret.write"));
+    }
+
+    #[test]
+    fn packets_bind_author_recipient_context_purpose_and_ciphertext() -> Result<()> {
+        let author = Holder(DualAuthor::new()?, Device::new()?);
+        let reader = Holder(DualAuthor::new()?, Device::new()?);
+        let view = sample().view("prod", Some("config.read"));
+        let packet = Packet::seal(
+            &author,
+            &reader.1.public(),
+            "view",
+            vec!["revision-1".into()],
+            &view,
+        )?;
+        let signer = author.0.public();
+        packet.check(&signer, "view")?;
+        assert_eq!(packet.open::<Value>(&reader, "view")?, view);
+        assert!(packet.open::<Value>(&author, "view").is_err());
+        assert!(packet.check(&reader.0.public(), "view").is_err());
+        assert!(packet.check(&signer, "proposal").is_err());
+        assert!(packet.open::<Value>(&reader, "proposal").is_err());
+        let mut changed = packet.clone();
+        changed.context[0] = "revision-2".into();
+        assert!(changed.check(&signer, "view").is_err());
+        assert!(changed.open::<Value>(&reader, "view").is_err());
+        let mut changed = packet.clone();
+        changed.envelope.ciphertext = encode([0; 32]);
+        assert!(changed.check(&signer, "view").is_err());
+        assert_ne!(changed.digest()?, packet.digest()?);
+        assert!(
+            Packet::seal(
+                &author,
+                &reader.1.public(),
+                "view",
+                vec![],
+                &"X".repeat(MAX)
+            )
+            .is_err()
+        );
+        Ok(())
+    }
+}

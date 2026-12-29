@@ -21,7 +21,8 @@ String readLabPassword(String prompt, {bool confirm = false}) {
     try {
       stdin.echoMode = false;
       stderr.write(title);
-      return stdin.readLineSync(encoding: utf8) ?? '';
+      return stdin.readLineSync(encoding: utf8) ??
+          (throw StateError('Input cancelled'));
     } finally {
       stdin.echoMode = old;
       stderr.writeln();

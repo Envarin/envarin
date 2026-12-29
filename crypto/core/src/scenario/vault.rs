@@ -261,6 +261,7 @@ impl Member {
 }
 
 pub struct Session {
+    project: Option<project::Holder>,
     member: Option<Member>,
     dir: PathBuf,
     role: Role,
@@ -287,7 +288,7 @@ impl Session {
         if role.binding().2 == "temporary" {
             return Err(Error::Denied);
         }
-        if matches!(action.as_str(), "enroll" | "activate") && role != Role::Member
+        if matches!(action.as_str(), "enroll" | "activate" | "project") && role != Role::Member
             || role == Role::Member && matches!(action.as_str(), "device" | "identity" | "standby")
         {
             return Err(Error::Denied);
@@ -305,6 +306,7 @@ impl Session {
         guard.try_lock().map_err(|_| Error::Denied)?;
         let root_scope = (FORMAT, PROFILE, role, "root");
         let mut member = None;
+        let mut project = None;
         let mut participant = None;
         let mut workload = None;
         if action == "init" {
@@ -334,7 +336,7 @@ impl Session {
             );
             let name = format!("device-{label}.vault");
             match action.as_str() {
-                "check" | "standby" | "device" | "enroll" | "activate" => {
+                "check" | "standby" | "device" | "enroll" | "activate" | "project" => {
                     let entry = state.devices.get(label).ok_or(Error::Recipient)?;
                     if entry.revoked.is_some() {
                         return Err(Error::Denied);
@@ -349,7 +351,9 @@ impl Session {
                     if entry.signing != signer.public() || entry.encryption != device.public() {
                         return Err(Error::Recipient);
                     }
-                    if action == "activate" || action == "enroll" {
+                    if action == "project" {
+                        project = Some(project::Holder(signer, device));
+                    } else if action == "activate" || action == "enroll" {
                         let root = if let Some(password) = extra {
                             let file: Locked = read(&dir.join("root.vault"))?;
                             let key =
@@ -433,6 +437,7 @@ impl Session {
         let state = directory(&dir, role)?;
         Ok(Self {
             member,
+            project,
             dir,
             role,
             label: label.clone(),
@@ -448,9 +453,13 @@ impl Session {
         let state = directory(&self.dir, self.role)?;
         if fingerprint(&state)? != self.checkpoint {
             self.member = None;
+            self.project = None;
             self.workload = None;
             self.participant = None;
             return Err(Error::Stale);
+        }
+        if let Some(project) = self.project.take() {
+            return project.request(input, &state.root);
         }
         if let Some(member) = self.member.take() {
             return member.respond(&state, input);

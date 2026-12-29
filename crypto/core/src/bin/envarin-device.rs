@@ -44,10 +44,10 @@ fn main() -> std::io::Result<()> {
         }
     };
     let mut output = io::stdout().lock();
-    let mut buf = Vec::new();
+    let mut buf = zeroize::Zeroizing::new(Vec::new());
     loop {
         use io::Read;
-        buf.clear();
+        zeroize::Zeroize::zeroize(&mut *buf);
         let size = (&mut input).take(524_289).read_until(b'\n', &mut buf)?;
         if size == 0 || size > 524_288 {
             break;

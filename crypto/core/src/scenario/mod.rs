@@ -7,6 +7,8 @@ use serde_json::{Value, json};
 mod dual;
 use dual::{DualAuthor, PublicKeys, Signatures, check_both};
 mod identity;
+#[cfg(unix)]
+mod project;
 pub mod quorum;
 pub mod standby;
 #[cfg(unix)]
