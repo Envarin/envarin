@@ -147,9 +147,11 @@ extension Configuration on Administration {
             'mandate': row['mandate'],
           });
         }
-        stderr.writeln(
-          'The owner and any assigned reviewers can read this message (${reviewers.length} reviewer devices). Omit variable names and values.',
-        );
+        final immediate = (policy['requirements'] as Map).isEmpty;
+        if (!immediate)
+          stderr.writeln(
+            'The owner and any assigned reviewers can read this message (${reviewers.length} reviewer devices). Omit variable names and values.',
+          );
         final notes = await governance('write', {
           'id': _identifier(),
           'project': head['project'],
@@ -162,7 +164,9 @@ extension Configuration on Administration {
               entry.key: entry.value['context'][2],
           },
           'requirements': policy['requirements'],
-          'message': prompt('Commit message: '),
+          'message': immediate ? '' : prompt('Commit message: '),
+          if (batch.containsKey('agents'))
+            'organization': policy['organization'],
           'reviewers': reviewers,
         });
         return api('PUT', path, {...batch, 'governance': notes});
@@ -397,7 +401,15 @@ extension Configuration on Administration {
       case ['reviews', final invite]:
         return api('GET', 'changes/reviews/$invite');
       case ['publish-change', final set, final id]:
-        return api('POST', 'sets/$set/changes/$id/publish');
+        final data = await api('GET', 'changes/sets/$set/$id') as Json;
+        final release = data['delegated'] == true
+            ? await governance('publish', {
+                'id': id,
+                'set': set,
+                'packet': data['packet'],
+              })
+            : null;
+        return api('POST', 'sets/$set/changes/$id/publish', release);
       case ['cancel-change', final set, final id]:
         return api('DELETE', 'changes/sets/$set/$id');
       case ['change', final set, final id]:

@@ -106,7 +106,7 @@ struct DirectoryFile {
 fn io<T>(r: std::io::Result<T>) -> Result<T> {
     r.map_err(|_| Error::Denied)
 }
-fn read<T: serde::de::DeserializeOwned>(path: &Path) -> Result<T> {
+pub(super) fn read<T: serde::de::DeserializeOwned>(path: &Path) -> Result<T> {
     let info = io(fs::symlink_metadata(path))?;
     if !info.is_file() || info.permissions().mode() & 0o077 != 0 || info.len() > LIMIT {
         return Err(Error::Denied);
@@ -118,7 +118,7 @@ fn read<T: serde::de::DeserializeOwned>(path: &Path) -> Result<T> {
     }
     crate::wire::parse(&raw)
 }
-fn save(dir: &Path, name: &str, data: &impl Serialize, replace: bool) -> Result<()> {
+pub(super) fn save(dir: &Path, name: &str, data: &impl Serialize, replace: bool) -> Result<()> {
     let path = dir.join(name);
     let temp = dir.join(format!(".{:032x}.tmp", u128::from_le_bytes(*random()?)));
     let raw = bytes(data)?;
@@ -449,7 +449,16 @@ impl Session {
     }
     pub fn request(&mut self, input: &[u8]) -> Result<Value> {
         let guard = io(File::open(&self.dir))?;
-        guard.try_lock_shared().map_err(|_| Error::Denied)?;
+        let agent = self.project.is_some()
+            && matches!(
+                crate::wire::parse::<Value>(input)?["op"].as_str(),
+                Some("agent_init" | "agent_check")
+            );
+        if agent {
+            guard.try_lock().map_err(|_| Error::Denied)?;
+        } else {
+            guard.try_lock_shared().map_err(|_| Error::Denied)?;
+        }
         let state = directory(&self.dir, self.role)?;
         if fingerprint(&state)? != self.checkpoint {
             self.member = None;
@@ -459,6 +468,9 @@ impl Session {
             return Err(Error::Stale);
         }
         if let Some(project) = self.project.take() {
+            if agent {
+                return project::agent_request(&project, &self.dir, &self.label, input);
+            }
             return project.request(input, &state.root);
         }
         if let Some(member) = self.member.take() {

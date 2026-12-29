@@ -6,71 +6,86 @@ import 'package:envarin_crypto/scenario.dart';
 import 'package:envarin_crypto/envarin_crypto.dart' show Json;
 
 const usage =
-    '''envarin-agent once|watch DIR LABEL ISSUER API CLIENT SET ENV BINDING OWNER_PIN validate|refresh
-Supply device password and then Keycloak client secret via private stdin.
+    '''envarin-agent init DIR LABEL ISSUER API CLIENT SET ENV BINDING OWNER_PIN validate|refresh REV ANCHOR MIN_APPROVALS MIN_INTERNAL [OWNER_ORG]
+envarin-agent once|watch DIR LABEL ISSUER API CLIENT SET ENV BINDING OWNER_PIN validate|refresh
+Supply device password via private stdin. For once/watch supply the Keycloak client secret next.
 once returns 0 for validated, 2 for blocked or unconfigured, 1 for unavailable.''';
 
-/// All execution parameters are local. A response can supply authenticated
-/// material for this binding, never an action, destination, command or path.
+Future<Json> local(
+  List<String> args,
+  String password, {
+  Json? task,
+  bool history = false,
+}) async {
+  final device = await Participant.vault(
+    LabRole.member,
+    'project',
+    Directory(args[1]),
+    args[2],
+    [password],
+  );
+  try {
+    return await device.request(task == null ? 'agent_init' : 'agent_check', {
+          'assignment': {
+            'issuer': args[3],
+            'api': args[4],
+            'client': args[5],
+            'set': args[6],
+            'environment': args[7],
+            'id': args[8],
+            'expected': args[9],
+            'mode': args[10],
+          },
+          if (task == null) ...{
+            'revision': int.parse(args[11]),
+            'head': args[12],
+            'floor': [int.parse(args[13]), int.parse(args[14])],
+            if (args.length == 16) 'organization': args[15],
+          } else ...{
+            'history': history,
+            'task': task,
+          },
+        })
+        as Json;
+  } finally {
+    await device.close();
+  }
+}
+
+/// Operations and destinations come from the local invocation. An untrusted
+/// response can only provide evidence for this binding.
 Future<bool> check(List<String> args, String password, String secret) async {
-  final [
-    _,
-    dir,
-    label,
-    issuer,
-    api,
-    client,
-    set,
-    environment,
-    id,
-    owner,
-    mode,
-  ] = args;
+  final mode = args[10];
   final connection = await Workload.login(
-    Uri.parse(issuer),
-    Uri.parse(api),
-    client,
+    Uri.parse(args[3]),
+    Uri.parse(args[4]),
+    args[5],
     secret,
   );
   try {
-    final path = '/v1/agents/sets/$set/$id';
+    final path = '/v1/agents/sets/${args[6]}/${args[8]}';
     final task = await connection.request('GET', path) as Json;
-    if (task.length != 3 ||
+    if (task.length != 4 ||
         !task.containsKey('candidate') ||
         !task.containsKey('job') ||
+        !task.containsKey('authorization') ||
         !task.containsKey('previous'))
       throw const Rejected();
-    final device = await Participant.vault(
-      LabRole.member,
-      'project',
-      Directory(dir),
-      label,
-      [password],
-    );
-    final Json outcome;
-    try {
-      outcome =
-          await device.request('config', {
-                'operation': {
-                  'type': 'agent',
-                  'request': {
-                    'action': 'run',
-                    'set': set,
-                    'environment': environment,
-                    'id': id,
-                    'expected': owner,
-                    'mode': mode,
-                    'client': client,
-                    'grant': newIdentifier(),
-                    'job': task['job'],
-                    'previous': task['previous'],
-                    'candidate': task['candidate'],
-                  },
-                },
-              })
-              as Json;
-    } finally {
-      await device.close();
+    var outcome = await local(args, password, task: task);
+    // Catch up in bounded groups. Only the live head can produce a grant.
+    for (var count = 0; outcome.containsKey('missing'); count++) {
+      if (count >= 32) throw const Rejected();
+      final rev = outcome['missing'] as int;
+      final evidence =
+          await connection.request('GET', '$path/history/$rev') as Json;
+      final progress = await local(
+        args,
+        password,
+        task: evidence,
+        history: true,
+      );
+      if (progress['advanced'] != rev) throw const Rejected();
+      outcome = await local(args, password, task: task);
     }
     if (outcome.containsKey('preview')) {
       final result = await connection.request(
@@ -111,9 +126,11 @@ Future<void> main(List<String> args) async {
     return;
   }
   final uuid = RegExp(r'^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$');
-  if (args.length != 11 ||
-      !['once', 'watch'].contains(args.first) ||
-      !['validate', 'refresh'].contains(args.last) ||
+  final init = args.isNotEmpty && args.first == 'init';
+  if ((init ? ![15, 16].contains(args.length) : args.length != 11) ||
+      (args.length == 16 && !uuid.hasMatch(args[15])) ||
+      !['init', 'once', 'watch'].contains(args.first) ||
+      !['validate', 'refresh'].contains(args[10]) ||
       !args.sublist(6, 9).every(uuid.hasMatch)) {
     stderr.writeln(usage);
     exitCode = 64;
@@ -124,6 +141,10 @@ Future<void> main(List<String> args) async {
       : stdin.readLineSync(encoding: utf8)!;
   try {
     final password = credential('Agent device password: ');
+    if (init) {
+      stdout.writeln(jsonEncode(await local(args, password)));
+      return;
+    }
     final secret = credential('Agent client secret: ');
     if (password.isEmpty || secret.isEmpty) throw const Rejected();
     final watch = args.first == 'watch';
@@ -145,7 +166,7 @@ Future<void> main(List<String> args) async {
     } while (watch);
   } catch (_) {
     stderr.writeln(
-      'Agent unavailable. Check the scoped credentials, owner pin and current assignment.',
+      'Agent unavailable. Check the checkpoint, approval evidence, credentials and current assignment.',
     );
     exitCode = 1;
   }

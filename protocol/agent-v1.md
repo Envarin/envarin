@@ -34,7 +34,19 @@ agent-add SET REV ENV CLIENT SUBJECT AGENT_PIN .poc/agent.public
 agent-add SET REV ENV CLIENT SUBJECT AGENT_PIN .poc/agent.public CI_CLIENT CI_SUBJECT CI_PIN .poc/ci.public
 ```
 
-Enrollment creates a governed revision. Complete any [required votes and publication](change-control.md). Use `agents SET` to confirm the binding ID, owner pin, mode and expiry. Send the binding ID and independently verified owner pin to the customer operator. Each binding lasts 30 days from preparation in this experiment.
+Enrollment creates a governed revision. Complete any [required votes and publication](change-control.md). Use `agents SET` to confirm the binding ID, owner pin, mode and expiry. Send the binding ID, owner pin, current revision and `anchor` to the customer operator over an independent channel. The anchor is the digest of the signed encrypted set revision. Each binding lasts 30 days from preparation in this experiment.
+
+## Initialize local trust once
+
+The operator starts with a known published revision. Confirm the latest revision and digest with the owner, especially when restoring a deployment. Run this command offline on the customer host. It requires the device password only.
+
+```sh
+./scripts/agent.sh init .poc/agent runner ISSUER API CLIENT SET ENV BINDING OWNER_PIN refresh REV ANCHOR 2 1 OWNER_ORG
+```
+
+Replace `refresh` with `validate` for validation-only enrollment. The last three arguments above require two distinct approvals, including one through the pinned owner organization UUID. Configure the owner policy before enrolling. For immediate or message-only changes use `0 0` in place of `2 1 OWNER_ORG` to follow the signed policy without an extra local minimum. The organization UUID is optional when the internal minimum is zero. The minimum applies to changes scoped to this environment or all environments. Every signed rule on a batch is checked, including other affected environments.
+
+The first accepted job must match REV and ANCHOR. Initialization refuses to replace an existing checkpoint. Keep the same device, issuer, API, client, mode, owner pin and binding for subsequent runs. A missing, corrupt or mismatched checkpoint stops processing. If the checkpoint is lost or the policy needs to change, remove the old binding, enroll a fresh one and initialize from an independently confirmed revision. Never bootstrap from an unverified work response.
 
 ## Check once or poll
 
@@ -69,4 +81,18 @@ The [Rust engine](../crypto/core/src/scenario/project/configuration/agent.rs) us
 
 A delegated [CI grant](ci-v1.md) carries the owner-signed input ciphertext as evidence of authority. The runner verifies the owner and Agent signatures, recipient, environment, revision, expiry and scope. Manual grants keep their original wire format. Use matching binaries for delegated sets.
 
-The service sees routing metadata, public keys, packet lengths, timestamps and build IDs. This prototype relies on the service for the current head, approval state, delivery, revocation and grant freshness. A malicious service could withhold reports or replay a still-valid signed input, including a proposed input before approval. There is no independent log witness or host attestation. These checks cover configuration readiness at publication time. They do not measure a running deployment, recall existing releases or validate build provenance.
+## Independent governance and replay checks
+
+The [native verifier](../crypto/core/src/scenario/project/configuration/agent/trust.rs) runs before the Agent opens any projected inputs or issues CI grants. Both Ed25519 and ML-DSA-65 signatures must verify.
+
+1. Reconstruct the signed `batch-v2` manifest using the project, target set, change source, scope, ordered parent map and ordered update map. Match both the current encrypted revision and this binding's exact input packet to their signed digests.
+2. Verify the owner's `agent-policy` signature on the batch digest, change ID, policy stamp, note commitment, owner organization and fingerprint of the ordered rules and roster. Immediate publication has empty rules and a dash commitment. A commit requires the owner vault to seal a nonblank message. The Agent receives its commitment.
+3. For each approval verify the reviewer key pin and both signatures over the assigned note receipt and the literal decision `approve`. The owner vault certifies each roster entry after checking the enrolled invitation, provisioning and reviewer mandate. It binds the invitation to an environment, issuer/subject fingerprint, organization, signing pin and exact encrypted note receipt. Count each person and signing key once per environment. Check total and internal minima separately. An approval policy also requires the owner's distinct `agent-release` signature on the batch digest, change ID, stamp and commitment when running `publish-change`.
+4. Check the local revision chain. An older revision, a different decision at the same revision, a mismatched parent or missing intermediate evidence stops authorization. For gaps the Agent verifies intermediate jobs in order without opening their values or producing side effects for those revisions. Each poll can advance through 32 intermediate jobs. Continue polling for longer gaps.
+5. The native vault exclusively locks the directory and writes a device-signed, owner-only checkpoint before returning work to Dart. It uses a synced temporary file and atomic replacement. A crash before delivery can resend the same sealed result within the renewal window. Observing that result on the next fetch confirms it. Hiding an acknowledged result or replaying an older one fails. The Agent tracks up to 2,048 candidate receipts per grant. A retry of the most recent pending preview returns the original ciphertext.
+
+### Remaining trust assumptions
+
+The service sees governance and routing metadata, public keys, packet lengths, timestamps and build IDs. The owner device attests to the policy and eligible reviewers supplied during change preparation. An operator who needs an independent minimum should pin it locally. A zero minimum cannot detect a weaker policy presented to the owner before signing. Membership changes, omitted rejections and the latest head or revocation still depend on timely service delivery. The Agent verifies authorization to publish. It cannot prove a database commit or discover a withheld newer head.
+
+Protect the customer host, clock and vault directory. A local administrator who restores an older valid vault snapshot can also roll back its checkpoint. An external witness or hardware monotonic storage is outside this experiment. Previously issued releases and build provenance require separate controls.

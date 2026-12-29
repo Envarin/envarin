@@ -1,6 +1,8 @@
 //! Owner revisions and least-privilege recipient views are independently
 //! encrypted. A replacement proposal only contains a newly supplied value.
 mod agent;
+#[cfg(unix)]
+pub(crate) use agent::trust::process as agent_request;
 mod ci;
 mod deployment;
 mod governance;

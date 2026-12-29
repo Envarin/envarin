@@ -1,5 +1,7 @@
 //! A holder delegates one environment projection. The Agent never receives
 //! an owner credential, another environment's inputs or a signing mandate for edits.
+#[cfg(unix)]
+pub(crate) mod trust;
 use super::super::Contact;
 use super::*;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -132,6 +134,7 @@ pub(super) enum Request {
         environment: String,
         reports: BTreeMap<String, Packet>,
     },
+    #[serde(skip)]
     Run {
         job: Box<Job>,
         expected: String,
@@ -180,7 +183,7 @@ impl Request {
             Self::List { head } => {
                 let doc = head.open(h)?;
                 Ok(
-                    json!({"revision":head.revision,"owner":pin(h)?,"agents":doc.agents.iter().map(|(id,b)|json!({
+                    json!({"revision":head.revision,"anchor":head.packet.digest()?,"owner":pin(h)?,"agents":doc.agents.iter().map(|(id,b)|json!({
                     "id":id,"environment":b.environment,"client":b.instance.client,"mode":b.mode(),"expires":b.expires,
                     "pipeline":b.pipeline.as_ref().map(|p|&p.client),
                 })).collect::<Vec<_>>()}),

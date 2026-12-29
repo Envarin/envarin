@@ -28,6 +28,10 @@ The [native vault](../crypto/core/src/scenario/project/configuration/governance.
 
 Reviewer identities are Keycloak issuer and subject pairs within the lab. Multiple invitations, devices or relationships for one subject contribute one vote per environment. Both the applying owner and the author of the underlying replacement proposal are excluded across relationships. The internal minimum counts only reviewers acting through the project owner's organization. Service tokens cannot vote. Different accounts belonging to one natural person are not linked by this prototype.
 
+## Batches with enrolled Agents
+
+The owner CLI also answers a policy challenge for immediate publication whenever a batch contains Agent inputs. Signing an empty policy requires no message. The server verifies the owner-certified rules and reviewer roster against its locked plan. It stores the manifest, policy, approvals and any required owner publication signature with the job. See [independent Agent verification](agent-v1.md#independent-governance-and-replay-checks) for the local quorum checks and checkpoint lifecycle.
+
 ## History and trust boundaries
 
 - `changes` lists the last 100 governed submissions affecting a set. Immediate edits remain visible in revision history. Pending submissions are immutable. Cancel and submit a replacement to change the message or content. A policy or reviewer roster change invalidates pending submissions for the holder graph.

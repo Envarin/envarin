@@ -70,7 +70,7 @@ The [Quarkus extension](integrations/quarkus/README.md) generates a repository c
 
 ## Run the customer-operated Agent
 
-Use the [Agent guide](protocol/agent-v1.md) to enroll a dedicated validator, refresh CI grants automatically and check signed readiness before publishing. See `examples/lab/agent.md` in the matching server checkout for the integration test.
+Use the [Agent guide](protocol/agent-v1.md) to enroll a dedicated validator, pin approval requirements and a trusted revision, refresh CI grants automatically and check signed readiness before publishing. See `examples/lab/agent.md` in the matching server checkout for the integration test.
 
 ## Gate a CI/CD build
 
