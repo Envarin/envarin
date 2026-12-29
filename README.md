@@ -64,6 +64,10 @@ Use [change control](protocol/change-control.md) to require encrypted commit mes
 
 Use [typed schemas](protocol/schemas-v1.md) to preview repository requirements, add tighter administrative rules and check readiness before exporting or publishing. The owner device validates resolved values locally. Follow `examples/lab/schemas.md` in the matching server checkout.
 
+### Generate a Quarkus schema
+
+The [Quarkus extension](integrations/quarkus/README.md) generates a repository contract from compiled configuration annotations during packaging. The example includes nested mappings, defaults, Bean Validation constraints and explicit secret markers. Its integration test starts a Quarkus application using an Envarin deployment snapshot.
+
 ## Deliver and verify a release
 
 Read the [delivery profile](protocol/deployment-v1.md) and follow `examples/lab/deployment.md` in the matching server checkout. The interactive CLI supports private local exports and file comparisons. A dedicated workload can retrieve a release, run a deployment job or compare its local environment and return encrypted evidence. Build the standalone workload CLI first.

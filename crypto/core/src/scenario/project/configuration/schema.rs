@@ -42,6 +42,8 @@ struct Rule {
     secret: Option<bool>,
     minimum: Option<Bound>,
     maximum: Option<Bound>,
+    non_blank: Option<bool>,
+    length_unit: Option<String>,
     min_length: Option<usize>,
     max_length: Option<usize>,
     values: Option<BTreeSet<String>>,
@@ -69,14 +71,30 @@ type Code = &'static str;
 type Check<T> = std::result::Result<T, Code>;
 
 #[derive(Default)]
+struct Lengths {
+    min: usize,
+    max: Option<usize>,
+}
+
+// Java String.isBlank uses Character.isWhitespace, which excludes nonbreaking spaces.
+fn java_blank(value: &str) -> bool {
+    value.chars().all(|c| {
+        matches!(c, '\u{9}'..='\u{d}' | '\u{1c}'..=' ' | '\u{1680}' |
+        '\u{2000}'..='\u{2006}' | '\u{2008}'..='\u{200a}' | '\u{2028}' | '\u{2029}' |
+        '\u{205f}' | '\u{3000}')
+    })
+}
+
+#[derive(Default)]
 struct Effective {
     kind: Option<Type>,
     required: bool,
     secret: bool,
     min: Option<i64>,
     max: Option<i64>,
-    shortest: usize,
-    longest: Option<usize>,
+    non_blank: bool,
+    scalars: Lengths,
+    utf16: Lengths,
     choices: Option<BTreeSet<String>>,
     default: Option<String>,
     // Layer responsible for the effective condition, for value diagnostics.
@@ -95,6 +113,7 @@ impl Effective {
         for (field, current, flag) in [
             ("required", &mut self.required, rule.required),
             ("secret", &mut self.secret, rule.secret),
+            ("nonBlank", &mut self.non_blank, rule.non_blank),
         ] {
             if flag == Some(false) && *current {
                 return Err("downgrade");
@@ -131,23 +150,43 @@ impl Effective {
                 return Err("empty-range");
             }
         }
-        if rule.min_length.is_some() || rule.max_length.is_some() {
+        if rule.min_length.is_some()
+            || rule.max_length.is_some()
+            || rule.non_blank.is_some()
+            || rule.length_unit.is_some()
+        {
             if kind != Type::String {
                 return Err("invalid-length");
             }
+            let (limits, minimum, maximum) = match rule.length_unit.as_deref() {
+                None | Some("scalar") => (&mut self.scalars, "minLength", "maxLength"),
+                Some("utf16") => (&mut self.utf16, "minUtf16Length", "maxUtf16Length"),
+                _ => return Err("invalid-length"),
+            };
             if let Some(n) = rule.min_length
-                && n > self.shortest
+                && n > limits.min
             {
-                self.shortest = n;
-                self.sources.insert("minLength", layer);
+                limits.min = n;
+                self.sources.insert(minimum, layer);
             }
             if let Some(n) = rule.max_length
-                && self.longest.is_none_or(|old| n < old)
+                && limits.max.is_none_or(|old| n < old)
             {
-                self.longest = Some(n);
-                self.sources.insert("maxLength", layer);
+                limits.max = Some(n);
+                self.sources.insert(maximum, layer);
             }
-            if self.longest.is_some_and(|n| n < self.shortest) {
+            // Each Unicode scalar consumes one or two Java UTF-16 code units.
+            let min = self
+                .scalars
+                .min
+                .max(self.utf16.min.div_ceil(2))
+                .max(usize::from(self.non_blank));
+            if self.scalars.max.is_some_and(|n| n < min)
+                || self
+                    .utf16
+                    .max
+                    .is_some_and(|n| n < min || n < self.utf16.min)
+            {
                 return Err("empty-length");
             }
         }
@@ -216,11 +255,21 @@ impl Effective {
             }
             Type::String => {
                 let n = value.chars().count();
-                if n < self.shortest {
+                if n < self.scalars.min {
                     return Err("minLength");
                 }
-                if self.longest.is_some_and(|max| n > max) {
+                if self.scalars.max.is_some_and(|max| n > max) {
                     return Err("maxLength");
+                }
+                let units = value.encode_utf16().count();
+                if units < self.utf16.min {
+                    return Err("minUtf16Length");
+                }
+                if self.utf16.max.is_some_and(|max| units > max) {
+                    return Err("maxUtf16Length");
+                }
+                if self.non_blank && java_blank(value) {
+                    return Err("nonBlank");
                 }
             }
             Type::Ip if value.parse::<std::net::IpAddr>().is_err() => return Err("type"),
@@ -442,6 +491,26 @@ mod tests {
             assert!(!failure.to_string().contains(bad));
             assert!(d.ready_view("prod").is_err());
         }
+    }
+
+    #[test]
+    fn java_string_constraints_intersect_with_scalar_limits() {
+        let mut d = doc(
+            json!({"type":"string","nonBlank":true,"lengthUnit":"utf16","minLength":2,"maxLength":2}),
+        );
+        install(&mut d, "project", json!({"maxLength":1}));
+        set(&mut d, Kind::Config, "😀");
+        assert_eq!(d.readiness("prod")["ready"], true);
+        set(&mut d, Kind::Config, "😀😀");
+        assert_eq!(d.readiness("prod")["issues"][0]["layer"], "project");
+        install(&mut d, "project", json!({"maxLength":3}));
+        assert_eq!(d.readiness("prod")["issues"][0]["code"], "maxUtf16Length");
+        set(&mut d, Kind::Config, "  ");
+        assert_eq!(d.readiness("prod")["issues"][0]["code"], "nonBlank");
+        install(&mut d, "prod", json!({"minLength":3}));
+        assert_eq!(d.readiness("prod")["issues"][0]["code"], "empty-length");
+        install(&mut d, "prod", json!({"nonBlank":false}));
+        assert_eq!(d.readiness("prod")["issues"][0]["code"], "downgrade");
     }
 
     #[test]

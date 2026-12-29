@@ -21,6 +21,8 @@ variables:
     values: [DEBUG, INFO, WARN, ERROR]
 ```
 
+Quarkus applications can [generate the repository file](../integrations/quarkus/README.md) during packaging. Review the generated output with the same care as a handwritten schema.
+
 ## Owner workflow
 
 Use the connected CLI on the owner device. Supply the set UUID, current revision and environment UUID. Each successful import replaces only the named layer. Use `history SET` to check the revision after publication.
@@ -65,13 +67,15 @@ The [Rust engine](../crypto/core/src/scenario/project/configuration/schema.rs) i
 
 | Type | Accepted input |
 |---|---|
-| `string` | Text with optional inclusive `minLength` and `maxLength` in Unicode scalar values |
+| `string` | Text with optional inclusive `minLength`, `maxLength`, `lengthUnit` and `nonBlank` |
 | `integer` | Signed 64-bit decimal integer with optional inclusive `minimum` and `maximum` |
 | `port` | Integer from 1 through 65535, optionally constrained further |
 | `boolean` | Literal `true` or `false` |
 | `enum` | Exact match from the nonempty list of strings in `values` |
 | `ip` | IPv4 or IPv6 address |
 | `json` | A JSON value accepted by serde_json, supplied as text |
+
+String bounds default to `lengthUnit: scalar`, which counts Unicode scalar values. Java Bean Validation counts UTF-16 code units, so the Quarkus generator uses `lengthUnit: utf16`. Each layer retains its own units. For example, an emoji outside the basic multilingual plane counts as one scalar and two UTF-16 units. Both bounds must hold. The `nonBlank: true` constraint uses Java whitespace rules and rejects empty strings. A stricter layer cannot switch it off.
 
 The CLI accepts one YAML or JSON mapping up to 32 KiB. Quote ambiguous string literals. Negative bounds travel as decimal strings. The profile admits up to 256 effective rules and the complete owner document still has the 48 KiB packet limit. Unknown rule fields and executable expressions are unsupported.
 

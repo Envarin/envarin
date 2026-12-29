@@ -1,0 +1,5 @@
+name: Envarin configuration schema
+description: Generate an Envarin contract at build time from application configuration declarations.
+metadata:
+  categories: [configuration]
+  status: experimental
