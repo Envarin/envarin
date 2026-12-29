@@ -4,6 +4,8 @@ use crate::{Error, Result, primitives::*};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+#[cfg(unix)]
+pub mod audit;
 mod dual;
 use dual::{DualAuthor, PublicKeys, Signatures, check_both};
 mod identity;

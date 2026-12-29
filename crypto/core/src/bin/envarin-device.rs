@@ -5,6 +5,13 @@ fn main() -> std::io::Result<()> {
     use std::io::{self, BufRead, Write};
     let mut args = std::env::args().skip(1);
     let kind = args.next().unwrap_or_default();
+    #[cfg(unix)]
+    if kind == "audit-verify" {
+        let (output, code) =
+            envarin_core::scenario::audit::verify_command(&args.collect::<Vec<_>>());
+        println!("{output}");
+        std::process::exit(code);
+    }
     let role = args.next().unwrap_or_default();
     #[cfg(unix)]
     if kind == "save-export" {

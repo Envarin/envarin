@@ -452,7 +452,7 @@ impl Session {
         let agent = self.project.is_some()
             && matches!(
                 crate::wire::parse::<Value>(input)?["op"].as_str(),
-                Some("agent_init" | "agent_check")
+                Some("agent_init" | "agent_check" | "witness_init" | "witness_scan")
             );
         if agent {
             guard.try_lock().map_err(|_| Error::Denied)?;
@@ -469,6 +469,12 @@ impl Session {
         }
         if let Some(project) = self.project.take() {
             if agent {
+                if matches!(
+                    crate::wire::parse::<Value>(input)?["op"].as_str(),
+                    Some("witness_init" | "witness_scan")
+                ) {
+                    return audit::witness(&project, &self.dir, &self.label, input);
+                }
                 return project::agent_request(&project, &self.dir, &self.label, input);
             }
             return project.request(input, &state.root);

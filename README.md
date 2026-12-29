@@ -68,6 +68,10 @@ Use [typed schemas](protocol/schemas-v1.md) to preview repository requirements, 
 
 The [Quarkus extension](integrations/quarkus/README.md) generates a repository contract from compiled configuration annotations during packaging. The example includes nested mappings, defaults, Bean Validation constraints and explicit secret markers. Its integration test starts a Quarkus application using an Envarin deployment snapshot.
 
+## Witness audit history independently
+
+Use the [audit guide](protocol/audit-v1.md) to run a dedicated customer observer, retain signed project history, compare checkpoints offline and require a fresh independent view before validation.
+
 ## Run the customer-operated Agent
 
 Use the [Agent guide](protocol/agent-v1.md) to enroll a dedicated validator, pin approval requirements and a trusted revision, refresh CI grants automatically and check signed readiness before publishing. See `examples/lab/agent.md` in the matching server checkout for the integration test.
@@ -135,7 +139,7 @@ See the [experiment record](protocol/README.md) for what passed, the trust assum
 
 | Directory | Responsibility |
 |---|---|
-| `apps/agent/` | Customer-operated validation and CI refresh |
+| `apps/agent/` | Customer-operated validation, CI refresh and audit witnessing |
 | `apps/cli/`, `apps/flutter/` | Command line and Flutter lab |
 | `packages/crypto/` | Shared Dart experiment API, native FFI and browser adapters |
 | `crypto/core/`, `crypto/bridge/` | Rust engine and transport bindings |

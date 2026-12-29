@@ -5,11 +5,14 @@ import 'package:envarin_cli/identity.dart' show readLabPassword;
 import 'package:envarin_crypto/scenario.dart';
 import 'package:envarin_crypto/envarin_crypto.dart' show Json;
 
+part 'witness.dart';
+
 const usage =
-    '''envarin-agent init DIR LABEL ISSUER API CLIENT SET ENV BINDING OWNER_PIN validate|refresh REV ANCHOR MIN_APPROVALS MIN_INTERNAL [OWNER_ORG]
+    '''envarin-agent init DIR LABEL ISSUER API CLIENT SET ENV BINDING OWNER_PIN validate|refresh REV ANCHOR MIN_APPROVALS MIN_INTERNAL [OWNER_ORG] [--witness ARCHIVE PIN MAX_AGE_SECONDS]
 envarin-agent once|watch DIR LABEL ISSUER API CLIENT SET ENV BINDING OWNER_PIN validate|refresh
 Supply device password via private stdin. For once/watch supply the Keycloak client secret next.
-once returns 0 for validated, 2 for blocked or unconfigured, 1 for unavailable.''';
+once returns 0 for validated, 2 for blocked or unconfigured, 1 for unavailable.
+$witnessUsage''';
 
 Future<Json> local(
   List<String> args,
@@ -40,7 +43,13 @@ Future<Json> local(
             'revision': int.parse(args[11]),
             'head': args[12],
             'floor': [int.parse(args[13]), int.parse(args[14])],
-            if (args.length == 16) 'organization': args[15],
+            if ([16, 20].contains(args.length)) 'organization': args[15],
+            if (args.length >= 19)
+              'witness': {
+                'archive': File(args[args.length - 3]).absolute.path,
+                'pin': args[args.length - 2],
+                'max_age': int.parse(args.last),
+              },
           } else ...{
             'history': history,
             'task': task,
@@ -125,10 +134,21 @@ Future<void> main(List<String> args) async {
     stdout.writeln(usage);
     return;
   }
+  if (args.isNotEmpty &&
+      (args.first.startsWith('witness-') || args.first == 'audit-verify')) {
+    try {
+      await witnessCommand(args);
+    } catch (_) {
+      stderr.writeln('Audit command unavailable.');
+      exitCode = 1;
+    }
+    return;
+  }
   final uuid = RegExp(r'^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$');
   final init = args.isNotEmpty && args.first == 'init';
-  if ((init ? ![15, 16].contains(args.length) : args.length != 11) ||
-      (args.length == 16 && !uuid.hasMatch(args[15])) ||
+  if ((init ? ![15, 16, 19, 20].contains(args.length) : args.length != 11) ||
+      ([16, 20].contains(args.length) && !uuid.hasMatch(args[15])) ||
+      (args.length >= 19 && args[args.length - 4] != '--witness') ||
       !['init', 'once', 'watch'].contains(args.first) ||
       !['validate', 'refresh'].contains(args[10]) ||
       !args.sublist(6, 9).every(uuid.hasMatch)) {

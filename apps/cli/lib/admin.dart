@@ -4,6 +4,7 @@ const _help = '''
 account | organization NAME DIRECTORY | personal NAME DIRECTORY
 invite-member ORG SUBJECT | joins | join INVITE NAME DIRECTORY
 members ORG | suspend ORG MEMBERSHIP | cancel-join ORG INVITE
+audit-head PROJECT | witness-add PROJECT CLIENT SUBJECT | witness-revoke PROJECT READER
 projects | project ORG NAME | environments PROJECT | environment PROJECT NAME
 archive PROJECT | seed PROJECT ENVIRONMENT
 invite ENVIRONMENT SUBJECT ORG_OR_direct | invitations | accept INVITE
@@ -81,6 +82,15 @@ class Administration {
     }
 
     switch (words) {
+      case ['audit-head', final project]:
+        return api('GET', 'audit/$project/head');
+      case ['witness-add', final project, final client, final subject]:
+        return api('POST', 'audit/$project/readers', {
+          'client': client,
+          'subject': subject,
+        });
+      case ['witness-revoke', final project, final reader]:
+        return api('DELETE', 'audit/$project/readers/$reader');
       case ['account']:
         return api('GET', 'admin/account');
       case ['organization', final name, final directory]:

@@ -1,6 +1,7 @@
 //! Verify the complete signed batch and the owner's eligible reviewer roster
 //! before opening any projected values. No server vote counts are inputs.
 use super::*;
+use crate::scenario::audit::Guard;
 use std::collections::BTreeSet;
 
 #[derive(Deserialize)]
@@ -162,6 +163,8 @@ struct Task {
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct State {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    witness: Option<Guard>,
     assignment: String,
     revision: u32,
     head: String,
@@ -230,6 +233,9 @@ impl State {
         job.packet.check(&job.owner.signing, "agent-input")?;
         let decision = authorization.verify(&job, self.floor)?;
         let rev = c[2].parse::<u32>().map_err(|_| Error::Invalid)?;
+        if let Some(witness) = &mut self.witness {
+            witness.confirm(&c[0], &a.set, rev, &c[9], history)?;
+        }
         if !history && rev > self.revision && (self.decision.is_none() || rev - self.revision > 1) {
             return Ok(json!({"missing":self.revision+u32::from(self.decision.is_some())}));
         }
@@ -336,6 +342,7 @@ enum Operation {
         head: String,
         floor: [u32; 2],
         organization: Option<String>,
+        witness: Option<Guard>,
     },
     AgentCheck {
         assignment: Assignment,
@@ -372,6 +379,7 @@ pub(crate) fn process(
             head,
             floor,
             organization,
+            witness,
             ..
         } => {
             ensure(
@@ -382,7 +390,11 @@ pub(crate) fn process(
                     && (floor[1] == 0 || organization.is_some())
                     && organization.as_ref().is_none_or(|org| org.len() == 36),
             )?;
+            if let Some(guard) = &witness {
+                guard.validate(&pin(h)?)?;
+            }
             let state = State {
+                witness,
                 assignment: binding,
                 revision,
                 head,
@@ -548,6 +560,7 @@ mod tests {
     #[test]
     fn anchor_chain_rejects_gaps_rollbacks_and_equivocation() -> Result<()> {
         let mut state = State {
+            witness: None,
             assignment: "pinned".into(),
             revision: 4,
             head: "a".into(),

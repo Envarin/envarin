@@ -48,6 +48,8 @@ Replace `refresh` with `validate` for validation-only enrollment. The last three
 
 The first accepted job must match REV and ANCHOR. Initialization refuses to replace an existing checkpoint. Keep the same device, issuer, API, client, mode, owner pin and binding for subsequent runs. A missing, corrupt or mismatched checkpoint stops processing. If the checkpoint is lost or the policy needs to change, remove the old binding, enroll a fresh one and initialize from an independently confirmed revision. Never bootstrap from an unverified work response.
 
+To require an independent view of each revision, append `--witness ARCHIVE PIN MAX_AGE_SECONDS` at initialization. Follow the [witness setup](audit-v1.md) and supply a trusted, read-only archive path and separately verified witness pin. The requirement persists across restarts.
+
 ## Check once or poll
 
 Use a trusted Keycloak realm issuer and API origin. The lab permits loopback HTTP. Enter the Agent device password and then the Agent's client secret at the hidden prompts or on two separate lines via private stdin. Keep both out of arguments and logs.
@@ -95,4 +97,4 @@ The [native verifier](../crypto/core/src/scenario/project/configuration/agent/tr
 
 The service sees governance and routing metadata, public keys, packet lengths, timestamps and build IDs. The owner device attests to the policy and eligible reviewers supplied during change preparation. An operator who needs an independent minimum should pin it locally. A zero minimum cannot detect a weaker policy presented to the owner before signing. Membership changes, omitted rejections and the latest head or revocation still depend on timely service delivery. The Agent verifies authorization to publish. It cannot prove a database commit or discover a withheld newer head.
 
-Protect the customer host, clock and vault directory. A local administrator who restores an older valid vault snapshot can also roll back its checkpoint. An external witness or hardware monotonic storage is outside this experiment. Previously issued releases and build provenance require separate controls.
+Protect the customer host, clock and vault directory. A local administrator who restores an older valid vault snapshot can also roll back its checkpoint. Use a separately retained [witness archive](audit-v1.md) to detect a rollback relative to that external copy. Hardware monotonic storage is outside this experiment. Previously issued releases and build provenance require separate controls.
