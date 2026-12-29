@@ -6,7 +6,7 @@ This proof of concept combines [workload federation](../../protocol/workload-ide
 
 A trusted bootstrap job creates one standalone Envarin machine identity. The Rust vault generates and encrypts the signing and decryption keys. A separate provider protects a random 32-byte device unlock key. Only the wrapped blob goes into `protection.json`. The client sends the helper the SHA-256 digest of the exact profile bytes. The adapter binds the blob to that digest under a versioned domain. Provider configuration comes exclusively from the operator profile. No code or endpoint is selected by the blob or by a server response.
 
-The workload needs no stored Envarin password or Keycloak client secret. The host, installed helper and interpreter, native binary, application and operator configuration are trusted. Unlock material exists in RAM and crosses private pipes. The Rust process holds the actual device keys during use. This design provides hardware-backed storage when a real hardware provider is used. It offers no remote attestation, hardware-only signing or guarantee of immediate memory erasure. Prevent access to process memory, dumps, device nodes and mounted tokens by other workloads. Limit which jobs can run on a trusted runner.
+The workload needs no stored Envarin password or Keycloak client secret. The host, installed helper and interpreter, native binary, application and operator configuration are trusted. Unlock material exists in RAM and crosses private pipes. The Rust process holds the actual device keys during use. This design provides hardware-backed storage when a real hardware provider is used. Remote attestation is an independent opt-in policy. Device signing uses software and memory erasure cannot be guaranteed. Prevent access to process memory, dumps, device nodes and mounted tokens by other workloads. Limit which jobs can run on a trusted runner.
 
 ## Prepare a profile
 
@@ -64,6 +64,43 @@ The first cloud adapter targets symmetric AWS KMS keys in the standard AWS parti
 ```
 
 Restrict the role trust policy to the exact OIDC provider, subject and audience. The helper rereads the token for [AssumeRoleWithWebIdentity](https://docs.aws.amazon.com/STS/latest/APIReference/API_AssumeRoleWithWebIdentity.html), requests a 900-second session and uses its credentials explicitly. It has no static credential fallback. Permit `kms:Encrypt` and `kms:Decrypt` on this key for bootstrap. Keep only decrypt permission at runtime. The [KMS encryption context](https://docs.aws.amazon.com/kms/latest/APIReference/API_Decrypt.html) contains only the domain-separated profile digest under `envarin-device-v1`. Profile formatting matters. Restrict key usage by context where appropriate. AWS KMS processes the random unlock key. Envarin configuration, device seeds and database credentials stay outside that operation.
+
+### Azure Key Vault
+
+Use a versioned RSA key in an Azure public cloud vault. Register a Microsoft Entra federated identity credential with the exact issuer, workload subject and dedicated audience. Mount a short-lived JWT for that credential separately from Keycloak and Vault. Use your actual tenant and application IDs.
+
+```json
+{
+  "type": "azure-key-vault",
+  "tenant": "11111111-2222-4333-8444-555555555555",
+  "client": "11111111-2222-4333-8444-666666666666",
+  "key_id": "https://example-worker.vault.azure.net/keys/device/0123456789abcdef0123456789abcdef",
+  "token_file": "/run/identity/entra.jwt"
+}
+```
+
+The helper exchanges the projected [client assertion](https://learn.microsoft.com/en-us/entra/identity-platform/v2-oauth2-client-creds-grant-flow) at the tenant token endpoint for a Key Vault token. [Wrap Key](https://learn.microsoft.com/en-us/rest/api/keyvault/keys/wrap-key/wrap-key) protects the profile binding and unlock key together with RSA-OAEP-256. [Unwrap Key](https://learn.microsoft.com/en-us/rest/api/keyvault/keys/unwrap-key/unwrap-key) must return the pinned key ID and the original binding. Use an RSA key of 2048, 3072 or 4096 bits. Grant wrap and unwrap for provisioning and only unwrap at runtime. Choose hardware protection in the vault where required. The helper does not attest to the provider's protection tier.
+
+### Google Cloud KMS
+
+Configure [Workload Identity Federation](https://cloud.google.com/iam/docs/workload-identity-federation-with-other-providers) with an exact issuer and restricted subject mapping. Grant the federated principal direct access to one symmetric key. Use a provider audience with the pool project number and a versioned resource name for the encryption key.
+
+```json
+{
+  "type": "google-kms",
+  "audience": "//iam.googleapis.com/projects/123456789012/locations/global/workloadIdentityPools/jobs/providers/kubernetes",
+  "key_version": "projects/example-worker/locations/europe-west3/keyRings/worker/cryptoKeys/device/cryptoKeyVersions/1",
+  "token_file": "/run/identity/google.jwt"
+}
+```
+
+The helper exchanges a dedicated projected JWT with [Google STS](https://cloud.google.com/iam/docs/reference/sts/rest/v1/TopLevel/token). It [encrypts](https://cloud.google.com/kms/docs/reference/rest/v1/projects.locations.keyRings.cryptoKeys/encrypt) with the pinned version and verifies the returned resource. [Decryption](https://cloud.google.com/kms/docs/reference/rest/v1/projects.locations.keyRings.cryptoKeys/decrypt) uses the parent key and the same profile digest as additional authenticated data. Permit encrypt and decrypt at bootstrap and only decrypt at runtime. Service account impersonation is outside this adapter.
+
+Both helpers read the JWT anew on each operation, use fixed HTTPS service endpoints and reject redirects. They have no static credential fallback. The provider processes a random unlock key. Protect the projected files and profile independently. Keep the pinned key version enabled through a planned replacement. These integrations have HTTP contract tests with synthetic responses. Verify real federation and IAM configuration in a separate nonproduction tenant.
+
+### Require a measured boot policy
+
+[Remote attestation](../../protocol/workload-trust.md) is a separate control. You can combine a protected device with a TPM attestation key. If the same measurements guard local unsealing, a changed host may fail locally before it can present signed evidence for suspension.
 
 ## Provision, approve and run
 

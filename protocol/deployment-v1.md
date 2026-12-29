@@ -44,7 +44,7 @@ The server checks issuer, subject, client, audience, consume scope, owner and pr
 - The server issues a single-use challenge per release, mode and instance. It accepts a signed report within five minutes and rejects duplicate submissions. The owner checks the signed observation time against its clock and marks observations stale after five minutes, beyond five seconds of future skew or on an inactive release. Timeouts and lost acknowledgments can occur after a child has run. Check the target before retrying.
 - The server sees routing metadata, timing, sizes, mode and opaque instance identifiers. Only the owner can open the returned results. The workload sees its own result locally. No public health route, comparison oracle or per-variable hash is exposed.
 
-The owner sees at most the latest 20 reports. Evidence depends on an honest checker, host, clocks and server state. A compromised checker can lie, and a server can withhold information. A workload key may be shared by instances, so their IDs are assertions. The experiment has no hardware attestation or external freshness witness.
+The owner sees at most the latest 20 reports. Evidence depends on an honest checker, host, clocks and server state. A compromised checker can lie, and a server can withhold information. A workload key may be shared by instances, so their IDs are assertions. An owner can require [fresh TPM quotes](workload-trust.md) for deployment operations. Quotes alone cannot prove application behavior or independent freshness of historical reports.
 
 ## Parser regression
 

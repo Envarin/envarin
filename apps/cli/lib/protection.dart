@@ -57,7 +57,11 @@ class MachineProtection {
     _trusted(Uri.parse(p['issuer']));
     _trusted(Uri.parse(p['api']));
     final provider = p['provider'] as Json;
-    if (provider['type'] == 'aws-kms' &&
+    if ({
+          'aws-kms',
+          'azure-key-vault',
+          'google-kms',
+        }.contains(provider['type']) &&
         provider['token_file'] == Workload.projection) {
       throw const Rejected();
     }

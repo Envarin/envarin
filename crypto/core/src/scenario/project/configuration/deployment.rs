@@ -62,6 +62,14 @@ pub(super) fn values(view: &Value) -> Result<BTreeMap<String, String>> {
 #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
 pub(super) enum Deployment {
     Key,
+    Trust {
+        fields: Vec<String>,
+    },
+    Attest {
+        nonce: String,
+        receipt: String,
+        quote: String,
+    },
     Snapshot {
         head: Head,
         environment: String,
@@ -106,6 +114,27 @@ fn mode_valid(mode: &str) -> bool {
 impl Deployment {
     pub(super) fn execute(self, h: &Holder) -> Result<Value> {
         match self {
+            Self::Trust { fields } => {
+                ensure(
+                    fields.len() == 12 && fields.iter().all(|f| !f.is_empty() && f.len() <= 1024),
+                )?;
+                let proof = h.0.sign(&(VERSION, "workload-trust", &fields))?;
+                Ok(json!({"fields":fields,"proof":proof}))
+            }
+            Self::Attest {
+                nonce,
+                receipt,
+                quote,
+            } => {
+                ensure(
+                    nonce.len() == 64
+                        && decode(&receipt)?.len() == 32
+                        && decode(&quote)?.len() == 32,
+                )?;
+                let proof =
+                    h.0.sign(&(VERSION, "workload-quote", nonce, receipt, quote))?;
+                Ok(json!({"proof":proof}))
+            }
             Self::Key => Ok(
                 json!({"pin":pin(h)?,"contact":{"signing":h.0.public(),"encryption":h.1.public()}}),
             ),

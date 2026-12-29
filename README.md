@@ -19,7 +19,9 @@ The script builds Rust in release mode, resolves the locked Dart packages and se
 
 ## Provision a workload device
 
-Use [protected workload devices](integrations/protection/README.md) to create and reopen a device through TPM 2.0, PKCS#11 or AWS KMS. Combine the device with Kubernetes or GitHub Actions federation to omit both Envarin and Keycloak passwords. The operator still verifies the public fingerprint and grants access.
+Use [protected workload devices](integrations/protection/README.md) to create and reopen a device through TPM 2.0, PKCS#11, AWS KMS, Azure Key Vault or Google Cloud KMS. Combine the device with Kubernetes or GitHub Actions federation to omit both Envarin and Keycloak passwords. The operator still verifies the public fingerprint and grants access.
+
+See [attested workload releases](protocol/workload-trust.md) for owner-signed environment policies, TPM challenges, automatic suspension and device replacement.
 
 ## Rotate secrets
 

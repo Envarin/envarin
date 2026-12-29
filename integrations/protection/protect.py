@@ -140,9 +140,104 @@ def aws(cfg, binding, data, blob):
     return encode(result["CiphertextBlob"]) if data is not None else result["Plaintext"]
 
 
+def _post(host, path, body, *, form=False, bearer=None):
+    from http.client import HTTPSConnection
+    import ssl
+    from urllib.parse import urlencode
+    headers = {"Content-Type": "application/x-www-form-urlencoded" if form else "application/json"}
+    if bearer is not None:
+        require(isinstance(bearer, str) and re.fullmatch(r"[A-Za-z0-9._~+/-]+=*", bearer))
+        headers["Authorization"] = "Bearer " + bearer
+    conn = HTTPSConnection(host, timeout=6, context=ssl.create_default_context())
+    try:
+        conn.request("POST", path, (urlencode(body) if form else json.dumps(body)).encode(), headers)
+        response = conn.getresponse()
+        require(response.status == 200)
+        data = response.read(65537)
+        require(len(data) <= 65536)
+        return json.loads(data)
+    finally:
+        conn.close()
+
+
+def _identity(cfg):
+    value = read(cfg["token_file"], 32768)
+    require(re.fullmatch(r"[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+", value))
+    return value
+
+
+def _url_encode(data):
+    return base64.urlsafe_b64encode(data).decode("ascii").rstrip("=")
+
+
+def _url_decode(value):
+    require(re.fullmatch(r"[A-Za-z0-9_-]+", value))
+    raw = base64.urlsafe_b64decode(value + "=" * (-len(value) % 4))
+    require(_url_encode(raw) == value)
+    return raw
+
+
+def azure(cfg, binding, data, blob):
+    require(set(cfg) == {"type", "tenant", "client", "key_id", "token_file"})
+    for field in ("tenant", "client"):
+        require(re.fullmatch(r"[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}", cfg[field]))
+    key = re.fullmatch(r"https://([a-z][a-z0-9-]{1,22}[a-z0-9]\.vault\.azure\.net)"
+                       r"(/keys/[A-Za-z0-9-]{1,127}/[a-f0-9]{32})", cfg["key_id"])
+    require(key)
+    value = _url_encode(binding + data) if data is not None else blob
+    if data is None:
+        require(len(_url_decode(value)) in (256, 384, 512))
+    token = _post("login.microsoftonline.com", "/"+cfg["tenant"]+"/oauth2/v2.0/token", {
+        "client_id": cfg["client"], "grant_type": "client_credentials",
+        "scope": "https://vault.azure.net/.default",
+        "client_assertion_type": "urn:ietf:params:oauth:client-assertion-type:jwt-bearer",
+        "client_assertion": _identity(cfg)}, form=True)
+    require(token["token_type"].lower() == "bearer")
+    action = "wrapkey" if data is not None else "unwrapkey"
+    result = _post(key[1], key[2]+"/"+action+"?api-version=2025-07-01",
+                   {"alg": "RSA-OAEP-256", "value": value}, bearer=token["access_token"])
+    require(result["kid"] == cfg["key_id"])
+    raw = _url_decode(result["value"])
+    if data is not None:
+        require(len(raw) in (256, 384, 512))
+        return result["value"]
+    require(len(raw) == 64 and hmac.compare_digest(binding, raw[:32]))
+    return raw[32:]
+
+
+def gcp(cfg, binding, data, blob):
+    require(set(cfg) == {"type", "audience", "key_version", "token_file"})
+    require(re.fullmatch(r"//iam\.googleapis\.com/projects/[0-9]+/locations/global/"
+                         r"workloadIdentityPools/[a-z0-9-]+/providers/[a-z0-9-]+", cfg["audience"]))
+    key = re.fullmatch(r"(projects/[a-z0-9-]+/locations/[a-z0-9-]+/keyRings/[A-Za-z0-9_-]+/"
+                       r"cryptoKeys/[A-Za-z0-9_-]+)/cryptoKeyVersions/[1-9][0-9]*", cfg["key_version"])
+    require(key)
+    token = _post("sts.googleapis.com", "/v1/token", {
+        "grantType": "urn:ietf:params:oauth:grant-type:token-exchange",
+        "requestedTokenType": "urn:ietf:params:oauth:token-type:access_token",
+        "subjectTokenType": "urn:ietf:params:oauth:token-type:jwt",
+        "scope": "https://www.googleapis.com/auth/cloud-platform",
+        "audience": cfg["audience"], "subjectToken": _identity(cfg)})
+    require(token["token_type"].lower() == "bearer")
+    payload = {"additionalAuthenticatedData": encode(binding)}
+    if data is not None:
+        payload["plaintext"] = encode(data)
+        path = key[0]+":encrypt"
+    else:
+        require(0 < len(decode(blob)) <= 8192)
+        payload["ciphertext"] = blob
+        path = key[1]+":decrypt"
+    result = _post("cloudkms.googleapis.com", "/v1/"+path, payload, bearer=token["access_token"])
+    if data is not None:
+        require(result["name"] == cfg["key_version"] and 0 < len(decode(result["ciphertext"])) <= 8192)
+        return result["ciphertext"]
+    return decode(result["plaintext"])
+
+
 def protect(request):
     cfg = request["provider"]
-    provider = {"tpm2": tpm, "pkcs11": token, "aws-kms": aws}[cfg["type"]]
+    provider = {"tpm2": tpm, "pkcs11": token, "aws-kms": aws,
+                "azure-key-vault": azure, "google-kms": gcp}[cfg["type"]]
     require(re.fullmatch("[0-9a-f]{64}", request["profile"]))
     binding = hashlib.sha256(b"envarin/workload/v1\0" + bytes.fromhex(request["profile"])).digest()
     if set(request) == {"provider", "profile", "create"} and request["create"] is True:

@@ -45,6 +45,7 @@ Formats: shell dotenv docker pod ansible json. Plaintext exports require a new f
 A recipient needs config.read,export,secret.read to export or verify a file.
 publish SET REV ENV TARGET CLIENT SUBJECT PIN PUBLIC_FILE
 releases SET | withdraw SET RELEASE | reports SET RELEASE RECEIPT
+trust-list SET ENV | trust-device SET ENV TARGET initial|PREVIOUS_ID FILE
 Use the UUID of an environment or the literal base. Refresh shares after each edit.
 ''';
 
@@ -657,6 +658,53 @@ extension Configuration on Administration {
           'target': target,
           'environment': env,
         };
+      case ['trust-list', final set, final env]:
+        return api('GET', 'releases/sets/$set/trust/$env');
+      case [
+        'trust-device',
+        final set,
+        final env,
+        final target,
+        final predecessor,
+        final path,
+      ]:
+        final doc = await head(set);
+        await environment(doc, env);
+        final file = File(path);
+        if (await file.length() > 8192) throw const Rejected();
+        final policy = jsonDecode(await file.readAsString()) as Json;
+        final id = _identifier();
+        const keys = [
+          'client',
+          'subject',
+          'pin',
+          'ak',
+          'pcrs',
+          'digest',
+          'seconds',
+        ];
+        if (policy.length != keys.length ||
+            !policy.keys.every(keys.contains) ||
+            policy['seconds'] is! int)
+          throw const Rejected();
+        final packet = await deploy('trust', {
+          'fields': [
+            doc['project'],
+            env,
+            target,
+            id,
+            predecessor,
+            for (final key in keys)
+              key == 'seconds' ? policy[key].toString() : policy[key] as String,
+          ],
+        });
+        final reply = await api(
+          'POST',
+          'releases/sets/$set/trust/$env',
+          packet,
+        );
+        if (reply['id'] != id) throw const Rejected();
+        return reply;
       case ['releases', final set]:
         return api('GET', 'releases/sets/$set');
       case ['withdraw', final set, final id]:

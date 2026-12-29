@@ -19,6 +19,7 @@ part 'admin.dart';
 part 'configuration.dart';
 part 'ci.dart';
 part 'workload.dart';
+part 'attestation.dart';
 part 'protection.dart';
 part 'rotation.dart';
 
@@ -153,6 +154,7 @@ class Connection {
     String path, {
     Json? data,
     String? relationship,
+    String? ticket,
   }) async {
     if (!path.startsWith('/v1/') || path.contains('..'))
       throw ArgumentError('API path');
@@ -162,6 +164,7 @@ class Connection {
     req.persistentConnection = false;
     req.followRedirects = false;
     req.headers.set('Authorization', 'Bearer $_bearer');
+    if (ticket != null) req.headers.set('X-Envarin-Ticket', ticket);
     if (relationship != null)
       req.headers.set('X-Envarin-Relationship', relationship);
     if (data != null) {

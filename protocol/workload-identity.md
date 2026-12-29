@@ -6,6 +6,8 @@ Use synthetic data with matching client and server builds. The workload keeps it
 
 For a passwordless device, follow [protected device provisioning](../integrations/protection/README.md) first. With `ENVARIN_DEVICE_PROFILE` configured, omit the device password in the following examples. A protected deployment uses the projected Keycloak token and empty stdin. Keep the device profile and the Vault lease profile separate.
 
+See [attested releases](workload-trust.md) to require TPM evidence on a deployment target.
+
 ## Configure Kubernetes
 
 Use the matching server checkout's `federation/README.md` to bind a dedicated Keycloak service client to an exact namespace and service account. Keep the existing service UUID, client ID and deployment grant. Use separate service accounts for deployment, the Agent and the audit witness.

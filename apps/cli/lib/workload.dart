@@ -114,7 +114,11 @@ class Workload {
     Future<Connection> Function()? refresh,
   }) async {
     final base = '/v1/releases/$id';
-    final release = await session.request('GET', base);
+    final release = await session.request(
+      'GET',
+      base,
+      ticket: await ticket(session, id, receipt, 'fetch'),
+    );
     if (release['packet']['context'][9] != id) throw const Rejected();
     final evidence = {'release': release, 'receipt': receipt};
     final snapshot = await _operation('fetch', evidence);
@@ -133,6 +137,7 @@ class Workload {
     var challenge = await session.request(
       'POST',
       '$base/challenges/$instance/$mode',
+      ticket: await ticket(session, id, receipt, 'challenge'),
     );
     final bool success;
     if (leased) {
@@ -146,6 +151,7 @@ class Workload {
         challenge = await session.request(
           'POST',
           '$base/challenges/$instance/$mode',
+          ticket: await ticket(session, id, receipt, 'challenge'),
         );
       });
     } else if (check) {
@@ -179,7 +185,12 @@ class Workload {
       'observed': (DateTime.now().millisecondsSinceEpoch ~/ 1000).toString(),
       'success': success,
     });
-    await session.request('POST', '$base/reports', data: report);
+    await session.request(
+      'POST',
+      '$base/reports',
+      data: report,
+      ticket: await ticket(session, id, receipt, 'report'),
+    );
     return check
         ? (success ? 'match' : 'mismatch')
         : (success ? 'succeeded' : 'failed');
