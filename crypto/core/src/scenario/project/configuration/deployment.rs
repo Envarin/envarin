@@ -116,7 +116,7 @@ impl Deployment {
         match self {
             Self::Trust { fields } => {
                 ensure(
-                    matches!(fields.len(), 12 | 15)
+                    matches!(fields.len(), 12 | 15 | 18)
                         && fields.iter().all(|f| !f.is_empty() && f.len() <= 1024),
                 )?;
                 let proof = h.0.sign(&(VERSION, "workload-trust", &fields))?;

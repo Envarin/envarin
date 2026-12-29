@@ -29,7 +29,7 @@ def certificate(authority, public=None):
     name=lambda cn:x509.Name([x509.NameAttribute(x509.NameOID.COMMON_NAME,cn)])
     now=datetime.now(timezone.utc)
     cert=(x509.CertificateBuilder().subject_name(name("Test CA" if ca else "Test EK"))
-          .issuer_name(name("Test CA")).serial_number(x509.random_serial_number())
+          .issuer_name(name("Test CA")).serial_number(1 if ca else 2)
           .not_valid_before(now-timedelta(days=1)).not_valid_after(now+timedelta(days=1))
           .public_key(public).add_extension(x509.BasicConstraints(ca,None),critical=True)
           .add_extension(x509.SubjectKeyIdentifier.from_public_key(public),critical=False)
@@ -40,6 +40,19 @@ def certificate(authority, public=None):
     return cert.sign(authority,hashes.SHA256()).public_bytes(ser.Encoding.PEM)
 
 
+def revocation(authority, *, revoked=False, stale=False):
+    now = datetime.now(timezone.utc)
+    builder = (x509.CertificateRevocationListBuilder()
+               .issuer_name(x509.Name([x509.NameAttribute(x509.NameOID.COMMON_NAME,"Test CA")]))
+               .last_update(now-timedelta(days=2))
+               .next_update(now+timedelta(days=-1 if stale else 1))
+               .add_extension(x509.AuthorityKeyIdentifier.from_issuer_public_key(authority.public_key()),False))
+    if revoked:
+        builder=builder.add_revoked_certificate(x509.RevokedCertificateBuilder().serial_number(2)
+            .revocation_date(now-timedelta(days=3)).build())
+    return builder.sign(authority,hashes.SHA256()).public_bytes(ser.Encoding.PEM)
+
+
 def setup(pin):
     run("createek","-G","rsa","-c","0x81010001","-u","/tmp/ek.pem","-f","pem")
     run("flushcontext","-t")
@@ -47,10 +60,13 @@ def setup(pin):
     authority=rsa.generate_private_key(public_exponent=65537,key_size=2048)
     key=ed25519.Ed25519PrivateKey.generate()
     v.write("/tmp/ca",certificate(authority))
+    v.write("/tmp/crls",revocation(authority))
+    v.write("/tmp/revoked",revocation(authority,revoked=True))
+    v.write("/tmp/stale",revocation(authority,stale=True))
     v.write("/tmp/cert",certificate(authority,ser.load_pem_public_key(v.read("/tmp/ek.pem"))))
     v.write("/tmp/signer",key.private_bytes(ser.Encoding.PEM,ser.PrivateFormat.PKCS8,ser.NoEncryption()))
     v.write("/tmp/events",eventlog(b"\x55"*32))
-    args=SimpleNamespace(roots="/tmp/ca",chain=None,ek="/tmp/cert",ak="/tmp/public",pending="/tmp/pending",
+    args=SimpleNamespace(roots="/tmp/ca",chain=None,crls="/tmp/crls",ek="/tmp/cert",ak="/tmp/public",pending="/tmp/pending",
                          blob="/tmp/blob",response="/tmp/result",record="/tmp/record",pin=pin,pcrs="7",
                          digest=v.sha(v.sha(bytes(32)+b"\x55"*32)).hex(),log="/tmp/events",signer="/tmp/signer")
     v.challenge(args)
@@ -82,6 +98,14 @@ class ReplayTest(unittest.TestCase):
             with self.assertRaises(ValueError):
                 v.replay(header+events,[0])
 
+    def test_revocation_freshness(self):
+        issuer=rsa.generate_private_key(public_exponent=65537,key_size=2048)
+        valid=revocation(issuer)
+        v.check_crls(valid)
+        for bundle in (b"",valid+b"garbage",valid+revocation(issuer,stale=True)):
+            with self.assertRaises(ValueError):
+                v.check_crls(bundle)
+
     def test_strict_replay(self):
         log=eventlog(bytes(32))
         self.assertEqual(v.replay(log,[7]),v.sha(bytes(64)))
@@ -109,7 +133,11 @@ if __name__=="__main__":
     denied(lambda:v.verify(args,dict(evidence,nonce="22"*32)))
     denied(lambda:v.verify(args,dict(evidence,pin=v.b64(b"y"*32))))
     v.write("/tmp/other",certificate(rsa.generate_private_key(public_exponent=65537,key_size=2048)))
-    denied(lambda:v.manufacturer("/tmp/other",None,args.ek))
+    denied(lambda:v.manufacturer("/tmp/other",None,args.ek,args.crls))
+    v.write("/tmp/forged-crl",revocation(rsa.generate_private_key(public_exponent=65537,key_size=2048)))
+    for crls in ("/tmp/stale","/tmp/revoked","/tmp/forged-crl"):
+        denied(lambda:v.verify(SimpleNamespace(**{**vars(args),"crls":crls}),evidence))
+    denied(lambda:v.check_crls(b""))
     Path(args.log).write_bytes(eventlog(b"\x54"*32))
     denied(lambda:v.verify(args,evidence))
-    print("PASS  EK chain, AK activation, event log, signed verdict, replay and tamper rejection")
+    print("PASS  EK chain, stale, forged and revoked CRL rejection, AK activation, event log, signed verdict, replay and tamper rejection")

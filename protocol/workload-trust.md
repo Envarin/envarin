@@ -10,7 +10,7 @@ This proof of concept pins an RSA AK and the composite measurement of selected S
 
 ## Enroll a deployment
 
-Use the matching server at migration V15. Start with a new test environment. Follow [protected device provisioning](../integrations/protection/README.md) to create the device. Retain the directory and independently verify the public fingerprint. A local unlock provider such as Azure Key Vault can be used alongside an independent TPM AK.
+Use the matching server at migration V16. Start with a new test environment. Follow [protected device provisioning](../integrations/protection/README.md) to create the device. Retain the directory and independently verify the public fingerprint. A local unlock provider such as Azure Key Vault can be used alongside an independent TPM AK.
 
 **The first deployment enrollment enables the workload allowlist across the environment immediately.** Existing deployments without a matching target, service identity and device pin lose access. Plan the rollout before enabling this in a shared environment. There is no password or policy bypass. Environments without any trust records continue to use existing release authorization.
 
@@ -36,7 +36,7 @@ Prepare a trusted JSON file on the owner device. Use only synthetic data. Replac
 From the owner's selected membership, use the existing configuration set as evidence of ownership. The policy covers the same target across all sets in that environment.
 
 ```text
-trust-device SET ENV TARGET initial FILE
+trust-device SET ENV TARGET initial FILE [SIGNED_FILE]
 trust-list SET ENV
 publish SET REV ENV TARGET CLIENT SUBJECT PIN PUBLIC_FILE
 ```
@@ -68,6 +68,12 @@ The first enrollment for each purpose restricts that whole scope immediately. En
 
 Choose `silence` in seconds from 30 through 604800, allowing for polling, slow hardware, retries and downtime. Zero disables silence suspension and still requires fresh evidence at every protected request. Use zero for sporadic CI or one-shot deployments unless missed runs should trigger replacement. A nonzero deadline starts at enrollment and advances only after successful verification. There is no separate heartbeat credential.
 
+## Signed baselines and OS changes
+
+With a pinned independent verifier, export the owner-signed baseline to a new file using the optional last argument of `trust-device`. Install it on the [customer mTLS service](../integrations/protection/ROLLOUT.md) after confirming the ID. Both Ed25519 and ML-DSA-65 signatures must verify. Baselines cover project, environment, target, ID, predecessor, service identity, device, AK, ordered selection, digest, lifetimes, purpose and verifier. A transition appends the candidate digest, start and retirement timestamps to that same signed array.
+
+Use the [controlled update procedure](../integrations/protection/ROLLOUT.md#controlled-os-update) to move a device to a new OS measurement without rotating its keys. The first valid proof of the approved successor commits the change. Earlier measurements and old tickets stop working. The allowlist and normal silence checks stay in effect. An expired stage without promotion is a suspension.
+
 ## Run and renew
 
 Install the [quote helper](../integrations/protection/quote.py) as a trusted executable on the Linux deployment host. It requires Python 3, tpm2-tools in `/usr/bin`, access to `/dev/tpmrm0` and an already provisioned persistent AK usable without a password. Restrict access to that TPM. These settings are local operator choices.
@@ -91,4 +97,4 @@ Authenticated measurement drift suspends the target immediately. Malformed or re
 3. Run `trust-device SET ENV TARGET PREVIOUS_ID NEW_FILE`. Use the latest state ID, including any suspension. The server rejects stale predecessors and reuse of either historical key in the environment. The previous enrollment and its tickets immediately cease to authorize access.
 4. Reissue affected Agent jobs or CI grants for the new device. Re-establish witness checkpoints from independently trusted history. For deployments, publish fresh encrypted releases for the new device on each affected set. Confirm successful verification and encrypted reports before retiring the old infrastructure. An additional target with its own keys can be staged before a planned cutover.
 
-Enrollment, suspension evidence and replacement records remain in witnessed history. A matching V15 backup includes these permanent decisions and excludes pending challenges, tickets and last-seen timestamps. After recovery the deadline falls back to original enrollment time. An overdue device needs replacement even if it recently checked in before backup. See the server checkout's `federation/README.md` for deployment permissions and the isolated integration lab.
+Enrollment, suspension evidence and replacement records remain in witnessed history. A matching V16 backup includes these permanent decisions and excludes pending challenges, tickets and last-seen timestamps. After recovery the deadline falls back to original enrollment time. An overdue device needs replacement even if it recently checked in before backup. See the server checkout's `federation/README.md` for deployment permissions and the isolated integration lab.

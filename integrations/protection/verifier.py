@@ -1,5 +1,6 @@
 """Customer-side verifier for registered TPM 2.0 devices. No remote key selection."""
 import argparse
+from datetime import datetime, timezone
 import base64
 import hashlib
 import hmac
@@ -62,13 +63,30 @@ def tool(*command):
            stdin=sp.DEVNULL, capture_output=True)
 
 
-def manufacturer(root, intermediates, certificate):
+def check_crls(data):
+    # Reject partial, stale and delta-only bundles. OpenSSL checks signatures,
+    # issuers and revocation for the entire verified chain.
+    now = datetime.now(timezone.utc)
+    blocks = re.findall(rb"-----BEGIN X509 CRL-----.*?-----END X509 CRL-----", data, re.S)
+    require(0 < len(blocks) <= 64 and b"".join(data.split()) == b"".join(b"".join(blocks).split()))
+    for block in blocks:
+        crl = x509.load_pem_x509_crl(block)
+        require(crl.next_update_utc is not None and crl.last_update_utc <= now < crl.next_update_utc)
+        require(not any(isinstance(ext.value, x509.DeltaCRLIndicator) for ext in crl.extensions))
+
+
+def manufacturer(root, intermediates, certificate, crls):
     # A configured trust bundle, never the presenter's CA or the system web trust store.
     args = ["/usr/bin/openssl","verify","-trusted",str(root),"-purpose","any","-x509_strict"]
     if intermediates:
         args += ["-untrusted", str(intermediates)]
     cert, = x509.load_pem_x509_certificates(read(certificate))
-    tool(*args, str(certificate))
+    bundle = read(crls, 32*1024*1024)
+    check_crls(bundle)
+    with tempfile.TemporaryDirectory() as temp:
+        path = Path(temp)/"bundle.pem"
+        write(path, bundle)
+        tool(*args, "-crl_check", "-crl_check_all", "-CRLfile", str(path), str(certificate))
     key = cert.public_key()
     require(isinstance(key, rsa.RSAPublicKey) and key.key_size == 2048)
     require(not cert.extensions.get_extension_for_class(x509.BasicConstraints).value.ca)
@@ -100,7 +118,7 @@ def challenge(args):
     with tempfile.TemporaryDirectory() as temp:
         home = Path(temp)
         write(home/"cert",cert)
-        key = manufacturer(args.roots,args.chain,home/"cert")
+        key = manufacturer(args.roots,args.chain,home/"cert",args.crls)
         write(home/"ek",key.public_bytes(ser.Encoding.PEM,ser.PublicFormat.SubjectPublicKeyInfo))
         write(home/"secret",password)
         tool("/usr/bin/tpm2_makecredential","-T","none","-G","rsa","-u",str(home/"ek"),
@@ -116,6 +134,10 @@ def register(args):
         raw(pending["answer"]),sha(read(args.response,32))))
     require(len(raw(args.pin))==32 and re.fullmatch("[0-9a-f]{64}",args.digest))
     selection(args.pcrs)
+    with tempfile.TemporaryDirectory() as temp:
+        cert = Path(temp)/"ek.pem"
+        write(cert,raw(pending["ek"]))
+        manufacturer(args.roots,args.chain,cert,args.crls)
     # A successful activation cannot enroll another device through this pending record.
     write(str(args.pending)+".used",b"activated")
     write(args.record,json.dumps(dict(ak=pending["ak"],ek=pending["ek"],pin=args.pin,
@@ -181,19 +203,30 @@ def replay(eventlog, indices):
     return b"".join(bank[i] for i in indices)
 
 
-def verify(args, evidence):
+def signing_key(path):
+    require(Path(path).stat().st_mode & 0o077 == 0)
+    key=ser.load_pem_private_key(read(path),None)
+    require(isinstance(key,ed25519.Ed25519PrivateKey))
+    return key
+
+
+def verify(args, evidence, *, log=None, baseline=None):
     record=json.loads(read(args.record))
     require(record["pin"]==evidence["pin"] and record["pcrs"]==evidence["pcrs"])
     nonce=evidence["nonce"]
     require(re.fullmatch("[0-9a-f]{64}",nonce) and len(raw(evidence["receipt"]))==32)
-    pcrs=replay(read(args.log,16*1024*1024),selection(record["pcrs"]))
-    require(sha(pcrs).hex()==record["digest"])
+    pcrs=replay(read(args.log,16*1024*1024) if log is None else log,selection(record["pcrs"]))
+    measured=sha(pcrs).hex()
+    if baseline is None:
+        require(measured==record["digest"])
+    else:
+        baseline.check(record,measured)
     quote=raw(evidence["quote"])
     ak=ser.load_der_public_key(raw(record["ak"]))
     with tempfile.TemporaryDirectory() as temp:
         home=Path(temp)
         write(home/"ek.pem",raw(record["ek"]))
-        manufacturer(args.roots,args.chain,home/"ek.pem")
+        manufacturer(args.roots,args.chain,home/"ek.pem",args.crls)
         write(home/"ak.pem",ak.public_bytes(ser.Encoding.PEM,ser.PublicFormat.SubjectPublicKeyInfo))
         write(home/"pcr",pcrs)
         write(home/"quote",quote)
@@ -202,10 +235,10 @@ def verify(args, evidence):
              "-s",str(home/"sig"),"-g","sha256","-q",nonce,"-f",str(home/"pcr"),
              "-l","sha256:"+record["pcrs"])
     message=["envarin.poc/attestation-v1",nonce,evidence["receipt"],record["pin"],record["ak"],
-             record["pcrs"],record["digest"],b64(sha(quote))]
-    require(Path(args.signer).stat().st_mode & 0o077 == 0)
-    key=ser.load_pem_private_key(read(args.signer),None)
-    require(isinstance(key,ed25519.Ed25519PrivateKey))
+             record["pcrs"],measured,b64(sha(quote))]
+    key=signing_key(args.signer)
+    if baseline is not None:
+        baseline.commit(key,measured)
     return {"verdict":b64(key.sign(json.dumps(message,separators=(",",":")).encode()))}
 
 
@@ -213,13 +246,13 @@ def main():
     parser=argparse.ArgumentParser()
     subs=parser.add_subparsers(dest="action",required=True)
     for name,fields in (("challenge","roots ek ak pending blob"),
-                        ("register","pending response record pin pcrs digest"),
+                        ("register","roots pending response record pin pcrs digest"),
                         ("verify","roots record log signer")):
         command=subs.add_parser(name)
         for field in fields.split():
             command.add_argument("--"+field,required=True)
-        if name!="register":
-            command.add_argument("--chain")
+        command.add_argument("--chain")
+        command.add_argument("--crls",required=True)
     args=parser.parse_args()
     if args.action=="challenge":
         challenge(args)

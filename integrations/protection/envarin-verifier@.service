@@ -1,0 +1,32 @@
+[Unit]
+Description=Envarin independent verifier for %i
+After=network.target
+
+[Service]
+Type=simple
+User=envarin-verifier-%i
+Group=envarin-verifier-%i
+StateDirectory=envarin-verifier-%i
+StateDirectoryMode=0700
+WorkingDirectory=/opt/envarin/protection
+ExecStart=/opt/envarin/venv/bin/python -B /opt/envarin/protection/attestation_service.py serve /etc/envarin/verifiers/%i/server.json
+Restart=on-failure
+RestartSec=5
+UMask=0077
+NoNewPrivileges=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectHome=yes
+ProtectSystem=strict
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+CapabilityBoundingSet=
+RestrictSUIDSGID=yes
+LockPersonality=yes
+TasksMax=32
+MemoryMax=1G
+
+[Install]
+WantedBy=multi-user.target

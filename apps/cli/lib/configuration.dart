@@ -45,7 +45,7 @@ Formats: shell dotenv docker pod ansible json. Plaintext exports require a new f
 A recipient needs config.read,export,secret.read to export or verify a file.
 publish SET REV ENV TARGET CLIENT SUBJECT PIN PUBLIC_FILE
 releases SET | withdraw SET RELEASE | reports SET RELEASE RECEIPT
-trust-list SET ENV | trust-device SET ENV TARGET initial|PREVIOUS_ID FILE
+trust-list SET ENV | trust-device SET ENV TARGET initial|PREVIOUS_ID FILE [SIGNED_FILE]
 Use the UUID of an environment or the literal base. Refresh shares after each edit.
 ''';
 
@@ -661,13 +661,15 @@ extension Configuration on Administration {
       case ['trust-list', final set, final env]:
         return api('GET', 'releases/sets/$set/trust/$env');
       case [
-        'trust-device',
-        final set,
-        final env,
-        final target,
-        final predecessor,
-        final path,
-      ]:
+            'trust-device',
+            final set,
+            final env,
+            final target,
+            final predecessor,
+            final path,
+            ...final output,
+          ]
+          when output.length <= 1:
         final doc = await head(set);
         await environment(doc, env);
         final file = File(path);
@@ -686,7 +688,7 @@ extension Configuration on Administration {
         final extended = policy.length != keys.length;
         if (!keys.every(policy.containsKey) ||
             !policy.keys.every(
-              {...keys, 'purpose', 'silence', 'verifier'}.contains,
+              {...keys, 'purpose', 'silence', 'verifier', 'update'}.contains,
             ) ||
             policy['seconds'] is! int ||
             (extended &&
@@ -694,6 +696,18 @@ extension Configuration on Administration {
                     policy['silence'] is! int ||
                     (policy.containsKey('verifier') &&
                         policy['verifier'] is! String))))
+          throw const Rejected();
+        final update = policy['update'];
+        if (policy.containsKey('update') &&
+            (output.isEmpty ||
+                predecessor == 'initial' ||
+                policy['verifier'] == null ||
+                policy['verifier'] == '-' ||
+                update is! Json ||
+                update.length != 3 ||
+                update['digest'] is! String ||
+                update['start'] is! int ||
+                update['retire'] is! int))
           throw const Rejected();
         final packet = await deploy('trust', {
           'fields': [
@@ -708,9 +722,23 @@ extension Configuration on Administration {
               policy['purpose'],
               policy['silence'].toString(),
               policy['verifier'] ?? '-',
+              if (update != null) ...[
+                update['digest'],
+                update['start'].toString(),
+                update['retire'].toString(),
+              ],
             ],
           ],
         });
+        // Save before submitting so an interrupted POST cannot lose the
+        // signed artifact. Install only after confirming the ID with the owner.
+        if (output.isNotEmpty) {
+          final owner = await deploy('key', {});
+          await savePrivate(
+            output.single,
+            jsonEncode({...packet, 'owner': owner['contact']}),
+          );
+        }
         final reply = await api(
           'POST',
           'releases/sets/$set/trust/$env',
