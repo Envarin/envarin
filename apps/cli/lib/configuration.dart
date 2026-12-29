@@ -14,6 +14,7 @@ schema-remove SET REV repository|project|ENV
 schema-check SET ENV FILE (preview a repository schema)
 readiness SET ENV [REV]
 agent-add SET REV ENV CLIENT SUBJECT AGENT_PIN PUBLIC_FILE [CI_CLIENT CI_SUBJECT CI_PIN CI_PUBLIC_FILE]
+agent-rotate SET REV ENV CLIENT SUBJECT AGENT_PIN PUBLIC_FILE POLICY_FILE
 agents SET | agent-status SET ENV | agent-remove SET REV BINDING
 ci-authorize SET REV ENV CLIENT SUBJECT MACHINE_PIN PUBLIC_FILE
 ci-grants SET | ci-revoke SET GRANT | ci-submissions SET
@@ -249,13 +250,20 @@ extension Configuration on Administration {
     Future<dynamic> reports(String set, String env) =>
         api('GET', 'agents/sets/$set/environments/$env');
     switch (words) {
+      case ['agent-rotate', final set, final rev, final env, ...final args]
+          when args.length == 5:
       case ['agent-add', final set, final rev, final env, ...final args]
           when args.length == 4 || args.length == 8:
         if (env == 'base') throw const Rejected();
         final doc = await head(set, expected: rev);
         await environment(doc, env);
+        final policy = words.first == 'agent-rotate'
+            ? await AgentRotationPolicy.read(args.last)
+            : null;
         stderr.writeln(
-          'This Agent can decrypt effective names, values, secrets and applicable rules for this environment for up to 30 days.',
+          policy != null
+              ? 'Delegate this provider binding and rollout policy for up to 30 days. Emergency rotation enabled: ${policy.doc["emergency"]}.'
+              : 'This Agent can decrypt effective names, values, secrets and applicable rules for this environment for up to 30 days.',
         );
         final id = _identifier();
         final batch = await agent('enroll', {
@@ -264,6 +272,8 @@ extension Configuration on Administration {
           'environment': env,
           'id': id,
           'instance': await principal(args.sublist(0, 4)),
+          if (policy != null)
+            'rotation': policy.scope(doc['project'], set, env),
           if (args.length == 8) 'pipeline': await principal(args.sublist(4)),
         });
         final response = await submit('sets/$set', doc, batch) as Json;

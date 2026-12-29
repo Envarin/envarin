@@ -1,5 +1,5 @@
 name: envarin_agent
-description: Customer-operated Envarin validation and CI refresh agent.
+description: Customer-operated Envarin validation, CI refresh and credential rotation agent.
 publish_to: none
 environment:
   sdk: ^3.10.0

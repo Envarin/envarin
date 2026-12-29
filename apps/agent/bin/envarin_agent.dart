@@ -3,19 +3,24 @@ import 'dart:io';
 import 'package:envarin_cli/connect.dart';
 import 'package:envarin_cli/exports.dart' show savePrivate;
 import 'package:envarin_agent/incidents.dart';
+import 'package:envarin_agent/rotation.dart';
+import 'package:envarin_cli/rotation_policy.dart';
 import 'package:envarin_agent/notification.dart';
 import 'package:envarin_cli/identity.dart' show readLabPassword;
 import 'package:envarin_crypto/scenario.dart';
 import 'package:envarin_crypto/envarin_crypto.dart' show Json;
 
 part 'witness.dart';
+part 'rotation_commands.dart';
 part 'incident_commands.dart';
 
 const usage =
-    '''envarin-agent init DIR LABEL ISSUER API CLIENT SET ENV BINDING OWNER_PIN validate|refresh REV ANCHOR MIN_APPROVALS MIN_INTERNAL [OWNER_ORG] [--witness ARCHIVE PIN MAX_AGE_SECONDS]
+    '''envarin-agent init DIR LABEL ISSUER API CLIENT SET ENV BINDING OWNER_PIN validate|refresh|rotate REV ANCHOR MIN_APPROVALS MIN_INTERNAL [OWNER_ORG] [--witness ARCHIVE PIN MAX_AGE_SECONDS]
 envarin-agent once|watch DIR LABEL ISSUER API CLIENT SET ENV BINDING OWNER_PIN validate|refresh
-Supply device password via private stdin. For once/watch supply the Keycloak client secret next.
-once returns 0 for validated, 2 for blocked or unconfigured, 1 for unavailable.
+envarin-agent once|watch DIR LABEL ISSUER API CLIENT SET ENV BINDING OWNER_PIN rotate POLICY_FILE
+envarin-agent emergency DIR LABEL ISSUER API CLIENT SET ENV BINDING OWNER_PIN rotate POLICY_FILE INCIDENT_UUID
+Supply device password via private stdin. For once/watch/emergency supply the Keycloak client secret next.
+Exit codes are 0 for success or waiting, 2 for blocked, unconfigured or retry pending, and 1 for unavailable.
 $witnessUsage
 $incidentUsage''';
 
@@ -68,7 +73,11 @@ Future<Json> local(
 
 /// Operations and destinations come from the local invocation. An untrusted
 /// response can only provide evidence for this binding.
-Future<bool> check(List<String> args, String password, String secret) async {
+Future<(bool, int)> check(
+  List<String> args,
+  String password,
+  String secret,
+) async {
   final mode = args[10];
   final connection = await Workload.login(
     Uri.parse(args[3]),
@@ -101,6 +110,8 @@ Future<bool> check(List<String> args, String password, String secret) async {
       if (progress['advanced'] != rev) throw const Rejected();
       outcome = await local(args, password, task: task);
     }
+    if (mode == 'rotate')
+      return await rotate(args, password, connection, path, outcome);
     if (outcome.containsKey('preview')) {
       final result = await connection.request(
         'POST',
@@ -128,7 +139,7 @@ Future<bool> check(List<String> args, String password, String secret) async {
             : mode,
       }),
     );
-    return outcome['status'] == 'validated';
+    return (outcome['status'] == 'validated', 30);
   } finally {
     connection.close();
   }
@@ -162,11 +173,16 @@ Future<void> main(List<String> args) async {
   }
   final uuid = RegExp(r'^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$');
   final init = args.isNotEmpty && args.first == 'init';
-  if ((init ? ![15, 16, 19, 20].contains(args.length) : args.length != 11) ||
+  final rotation = args.length > 10 && args[10] == 'rotate';
+  final emergency = args.isNotEmpty && args.first == 'emergency';
+  if ((init
+          ? ![15, 16, 19, 20].contains(args.length)
+          : args.length != (rotation ? (emergency ? 13 : 12) : 11)) ||
+      (emergency && (!rotation || !uuid.hasMatch(args.last))) ||
       ([16, 20].contains(args.length) && !uuid.hasMatch(args[15])) ||
       (args.length >= 19 && args[args.length - 4] != '--witness') ||
-      !['init', 'once', 'watch'].contains(args.first) ||
-      !['validate', 'refresh'].contains(args[10]) ||
+      !['init', 'once', 'watch', 'emergency'].contains(args.first) ||
+      !['validate', 'refresh', 'rotate'].contains(args[10]) ||
       !args.sublist(6, 9).every(uuid.hasMatch)) {
     stderr.writeln(usage);
     exitCode = 64;
@@ -187,12 +203,12 @@ Future<void> main(List<String> args) async {
     var seconds = 30;
     do {
       try {
-        final ready = await check(args, password, secret);
+        final (ready, delay) = await check(args, password, secret);
         if (!watch) {
           exitCode = ready ? 0 : 2;
           return;
         }
-        seconds = 30;
+        seconds = delay;
       } catch (_) {
         if (!watch) rethrow;
         stderr.writeln('Agent unavailable. Retrying the current binding.');

@@ -4,10 +4,11 @@ This proof of concept lets a customer validate one configuration set and environ
 
 ## Choose a trust boundary
 
-The Agent **can decrypt effective names, values, secrets and applicable rules**. Treat its host, operators and device key as trusted for that environment. Keep it separate from build workers and use a separate vault and Keycloak client for each instance. The owner device retains its private keys, edit rights and approval duties. CI receives the repository schema and an aggregate readiness bit. It cannot read administrative constraints, deployment secrets or the Agent's candidate assessment through this interface.
+In validation and CI refresh modes the Agent **can decrypt effective names, values, secrets and applicable rules**. Treat its host, operators and device key as trusted for that environment. Keep it separate from build workers and use a separate vault and Keycloak client for each instance. The owner device retains its private keys, edit rights and approval duties. CI receives the repository schema and an aggregate readiness bit. It cannot read administrative constraints, deployment secrets or the Agent's candidate assessment through this interface.
 
 | Mode | Work performed |
 |---|---|
+| `rotate` | [Rotate a provider-managed secret](agent-rotation.md) with an opaque entry handle and a local policy. This mode receives no configuration rows. |
 | `validate` | Validate each published revision and seal a signed result to the owner. |
 | `refresh` | Also renew the named CI runner's grant and independently preview submitted contracts for the owner. |
 

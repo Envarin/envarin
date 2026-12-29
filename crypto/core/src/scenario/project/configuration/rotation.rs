@@ -1,7 +1,13 @@
-//! Private owner checkpoints. Only routing IDs and the workflow stage are public.
+//! Private owner and Agent checkpoints. Only routing IDs and the workflow stage are public.
 use super::*;
 
-const PURPOSE: &str = "secret-rotation";
+fn purpose(delegated: bool) -> &'static str {
+    if delegated {
+        "agent-rotation"
+    } else {
+        "secret-rotation"
+    }
+}
 
 #[derive(Deserialize)]
 #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
@@ -15,10 +21,14 @@ pub(super) enum Request {
         candidate: Option<String>,
     },
     Seal {
+        #[serde(default)]
+        delegated: bool,
         context: Vec<String>,
         state: Value,
     },
     Open {
+        #[serde(default)]
+        delegated: bool,
         packet: Packet,
         receipt: String,
     },
@@ -40,19 +50,27 @@ impl Request {
                 &current,
                 candidate.as_deref(),
             ),
-            Self::Seal { context, state } => {
+            Self::Seal {
+                context,
+                state,
+                delegated,
+            } => {
                 ensure(context.len() == 10 && context[3] == pin(h)? && state.is_object())?;
-                let packet = Packet::seal(h, &h.1.public(), PURPOSE, context, &state)?;
+                let packet = Packet::seal(h, &h.1.public(), purpose(delegated), context, &state)?;
                 Ok(json!({"receipt":packet.digest()?,"packet":packet}))
             }
-            Self::Open { packet, receipt } => {
+            Self::Open {
+                packet,
+                receipt,
+                delegated,
+            } => {
                 ensure(
                     packet.context.len() == 10
                         && packet.context[3] == pin(h)?
                         && packet.digest()? == receipt,
                 )?;
-                packet.check(&h.0.public(), PURPOSE)?;
-                let state: Value = packet.open(h, PURPOSE)?;
+                packet.check(&h.0.public(), purpose(delegated))?;
+                let state: Value = packet.open(h, purpose(delegated))?;
                 Ok(json!({"context":packet.context,"state":state}))
             }
         }
@@ -65,6 +83,32 @@ mod tests {
     use crate::scenario::DualAuthor;
 
     #[test]
+    fn delegated_and_owner_journals_are_distinct() -> Result<()> {
+        let h = Holder(DualAuthor::new()?, Device::new()?);
+        let mut context = vec!["id".to_string(); 10];
+        context[3] = pin(&h)?;
+        for delegated in [false, true] {
+            let saved = Request::Seal {
+                delegated,
+                context: context.clone(),
+                state: json!({"phase":"scheduled"}),
+            }
+            .execute(&h)?;
+            let open = |delegated| {
+                Request::Open {
+                    delegated,
+                    packet: serde_json::from_value(saved["packet"].clone()).unwrap(),
+                    receipt: saved["receipt"].as_str().unwrap().into(),
+                }
+                .execute(&h)
+            };
+            assert!(open(!delegated).is_err());
+            assert_eq!(open(delegated)?["state"]["phase"], "scheduled");
+        }
+        Ok(())
+    }
+
+    #[test]
     fn encrypted_checkpoints_bind_phase_owner_and_parent() -> Result<()> {
         let h = Holder(DualAuthor::new()?, Device::new()?);
         let other = Holder(DualAuthor::new()?, Device::new()?);
@@ -72,6 +116,7 @@ mod tests {
         context[3] = pin(&h)?;
         let state = json!({"private":"rotation-fixture"});
         let saved = Request::Seal {
+            delegated: false,
             context,
             state: state.clone(),
         }
@@ -79,6 +124,7 @@ mod tests {
         assert!(!saved.to_string().contains("rotation-fixture"));
         let packet: Packet = serde_json::from_value(saved["packet"].clone()).unwrap();
         let open = |packet: Packet| Request::Open {
+            delegated: false,
             packet,
             receipt: saved["receipt"].as_str().unwrap().into(),
         };
@@ -90,6 +136,7 @@ mod tests {
             let receipt = altered.digest()?;
             assert!(
                 Request::Open {
+                    delegated: false,
                     packet: altered,
                     receipt
                 }

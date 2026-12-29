@@ -369,7 +369,7 @@ pub(crate) fn process(
     ensure(
         a.id.len() == 36
             && a.id.bytes().all(|b| b.is_ascii_hexdigit() || b == b'-')
-            && matches!(a.mode.as_str(), "validate" | "refresh"),
+            && matches!(a.mode.as_str(), "validate" | "refresh" | "rotate"),
     )?;
     let name = format!("agent-{label}-{}.json", a.id);
     let binding = fingerprint(&(VERSION, "agent-assignment", pin(h)?, a))?;

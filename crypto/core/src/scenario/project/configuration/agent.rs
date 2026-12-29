@@ -35,6 +35,16 @@ pub(super) struct Binding {
     instance: Principal,
     pipeline: Option<Principal>,
     expires: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    rotation: Option<RotationScope>,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct RotationScope {
+    entry: String,
+    binding: String,
+    policy: String,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -120,6 +130,7 @@ pub(super) enum Request {
         id: String,
         instance: Principal,
         pipeline: Option<Principal>,
+        rotation: Option<RotationScope>,
     },
     Remove {
         head: Head,
@@ -159,7 +170,9 @@ impl Request {
                 id,
                 instance,
                 pipeline,
+                rotation,
             } => {
+                ensure(rotation.is_none() || pipeline.is_none())?;
                 instance.check(h)?;
                 if let Some(ci) = &pipeline {
                     ci.check(h)?;
@@ -173,6 +186,7 @@ impl Request {
                     environment,
                     instance,
                     pipeline,
+                    rotation,
                     expires: now()? + 30 * DAY,
                 };
                 references::Graph::open(h, *head, peers)?.bind(h, id, Some(binding))
@@ -222,13 +236,19 @@ impl Request {
                         && c[10] == job.agent.pin()?
                         && c[11] == client
                         && c[13] == mode
-                        && matches!(mode.as_str(), "validate" | "refresh")
+                        && matches!(mode.as_str(), "validate" | "refresh" | "rotate")
                         && c[14]
                             .parse::<u64>()
                             .is_ok_and(|t| t > time && t <= time + 31 * DAY),
                 )?;
                 job.packet.check(&job.owner.signing, "agent-input")?;
                 let digest = job.packet.digest()?;
+                if mode == "rotate" {
+                    ensure(job.machine.is_none() && candidate.is_none() && previous.is_none())?;
+                    let rotation: RotationScope = job.packet.open(h, "agent-input")?;
+                    return Ok(json!({"rotation":rotation,"project":c[0],"pin":c[10],
+                        "input":digest,"revision":c[2],"expires":c[14]}));
+                }
                 let data: Projection = job.packet.open(h, "agent-input")?;
                 let assessment = schema::assess_rows(&data.layers, &environment, &data.rows).0;
                 let status = assessment["status"].as_str().ok_or(Error::Invalid)?;
@@ -318,7 +338,9 @@ impl Projection {
 
 impl Binding {
     fn mode(&self) -> &'static str {
-        if self.pipeline.is_some() {
+        if self.rotation.is_some() {
+            "rotate"
+        } else if self.pipeline.is_some() {
             "refresh"
         } else {
             "validate"
@@ -326,7 +348,12 @@ impl Binding {
     }
     pub(super) fn conflicts(&self, other: &Self) -> bool {
         self.environment == other.environment
-            && (self.instance.expected == other.instance.expected
+            && (self
+                .rotation
+                .as_ref()
+                .zip(other.rotation.as_ref())
+                .is_some_and(|(a, b)| a.entry == b.entry || a.binding == b.binding)
+                || self.instance.expected == other.instance.expected
                 || self.instance.subject == other.instance.subject
                 || self
                     .pipeline
@@ -370,6 +397,33 @@ impl Document {
                 b.mode().into(),
                 b.expires.to_string(),
             ];
+            // Rotation receives only a capability for a stable provider handle.
+            // Never project the environment or include a CI recipient in this mode.
+            if let Some(rotation) = &b.rotation {
+                let entry = self.entries.get(&rotation.entry).ok_or(Error::Denied)?;
+                ensure(
+                    b.pipeline.is_none()
+                        && entry.kind == Kind::Secret
+                        && matches!(entry.environments.get(env), Some(Declaration::Override(v))
+                        if *v == format!("envarin-provider:{}", rotation.binding)),
+                )?;
+                let packet = Packet::seal(
+                    h,
+                    &b.instance.key.encryption,
+                    "agent-input",
+                    scope,
+                    rotation,
+                )?;
+                digests.insert(format!("agent/{id}"), packet.digest()?);
+                ensure(
+                    jobs.insert(
+                        id.clone(),
+                        json!({"packet":packet,"agent":b.instance.key,"machine":null}),
+                    )
+                    .is_none(),
+                )?;
+                continue;
+            }
             let layers: BTreeMap<_, _> = self
                 .schemas
                 .iter()
@@ -411,7 +465,7 @@ impl Document {
         let mut ready = true;
         let mut results = BTreeMap::new();
         for (id, b) in &self.agents {
-            if b.environment != env {
+            if b.environment != env || b.rotation.is_some() {
                 continue;
             }
             let time = now()?;
@@ -450,6 +504,62 @@ mod tests {
             signing: h.0.public(),
             encryption: h.1.public(),
         }
+    }
+
+    #[test]
+    fn rotation_only_delegates_the_bound_handle() -> Result<()> {
+        let owner = Holder(DualAuthor::new()?, Device::new()?);
+        let agent = Holder(DualAuthor::new()?, Device::new()?);
+        let mut doc: Document = serde_json::from_value(json!({
+            "title":"private title",
+            "local":{
+                "one":{"name":"PRIVATE","kind":"secret","environments":{
+                    "prod":{"override":"envarin-provider:handle"}}},
+                "two":{"name":"OTHER","kind":"secret","environments":{
+                    "prod":{"override":"unrelated secret"}}}
+            }
+        }))
+        .unwrap();
+        doc.agents.insert(
+            "id".into(),
+            Binding {
+                environment: "prod".into(),
+                instance: Principal {
+                    client: "agent".into(),
+                    subject: "person".into(),
+                    key: contact(&agent),
+                    expected: pin(&agent)?,
+                },
+                pipeline: None,
+                expires: now()? + DAY,
+                rotation: Some(RotationScope {
+                    entry: "one".into(),
+                    binding: "handle".into(),
+                    policy: "digest".into(),
+                }),
+            },
+        );
+        let packet: Packet =
+            serde_json::from_value(revision(&owner, "project", "set", 1, "-", "edit", &doc)?)
+                .unwrap();
+        let mut jobs = BTreeMap::new();
+        doc.jobs(&owner, &packet, &mut jobs, &mut BTreeMap::new())?;
+        let input: Packet = serde_json::from_value(jobs["id"]["packet"].clone()).unwrap();
+        assert_eq!(input.context[13], "rotate");
+        assert_eq!(
+            input.open::<Value>(&agent, "agent-input")?,
+            json!({"entry":"one","binding":"handle","policy":"digest"})
+        );
+        doc.entries
+            .get_mut("one")
+            .unwrap()
+            .environments
+            .insert("prod".into(), Declaration::Override("static".into()));
+        assert!(
+            doc.jobs(&owner, &packet, &mut BTreeMap::new(), &mut BTreeMap::new())
+                .is_err()
+        );
+        Ok(())
     }
 
     #[test]
@@ -519,6 +629,7 @@ mod tests {
                 instance: principal(&agent, "agent")?,
                 pipeline: Some(principal(&ci, "ci")?),
                 expires: now()? + DAY,
+                rotation: None,
             },
         );
         let head = Head {

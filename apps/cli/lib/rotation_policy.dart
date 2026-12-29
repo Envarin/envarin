@@ -232,3 +232,64 @@ bool revocationVerified(Json report, String old, String replacement) =>
     report['version'] == replacement &&
     report['previous_status'] == 'revoked' &&
     report['status'] == 'active';
+
+/// Only this digest and two opaque IDs enter the signed, encrypted job.
+/// Executables always come from the operator's own copy.
+class AgentRotationPolicy {
+  final Json doc;
+  final RotationSchedule schedule;
+  final List<String> instances;
+  AgentRotationPolicy(this.doc)
+    : schedule = RotationSchedule(doc),
+      instances = (doc['instances'] as List).cast<String>() {
+    requireRotation(
+      doc.keys.every(
+            {
+              ..._timing,
+              'project',
+              'set',
+              'environment',
+              'entry',
+              'binding',
+              'provider',
+              'rollout',
+              'instances',
+              'emergency',
+            }.contains,
+          ) &&
+          [
+            'project',
+            'set',
+            'environment',
+            'binding',
+          ].every((key) => rotationId(doc[key])) &&
+          RegExp(r'^[0-9a-f]{32}$').hasMatch(doc['entry']) &&
+          doc['emergency'] is bool &&
+          instances.isNotEmpty &&
+          instances.length <= 32 &&
+          instances.every(rotationId) &&
+          instances.toSet().length == instances.length,
+    );
+    _command(doc['provider']);
+    _command(doc['rollout']);
+  }
+
+  static Future<AgentRotationPolicy> read(String path) async {
+    final file = File(path);
+    requireRotation(await file.length() <= 32768);
+    return AgentRotationPolicy(jsonDecode(await file.readAsString()) as Json);
+  }
+
+  Json scope(String project, String set, String environment) {
+    requireRotation(
+      doc['project'] == project &&
+          doc['set'] == set &&
+          doc['environment'] == environment,
+    );
+    return {
+      'entry': doc['entry'],
+      'binding': doc['binding'],
+      'policy': rotationDigest(doc),
+    };
+  }
+}

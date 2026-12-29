@@ -19,7 +19,7 @@ The script builds Rust in release mode, resolves the locked Dart packages and se
 
 ## Rotate secrets
 
-The [secret rotation guide](protocol/secret-rotation.md) describes the customer-side coordinator, expiration policies, provider adapter and signed deployment evidence.
+For unattended rotation of provider-managed credentials, see [Agent rotation](protocol/agent-rotation.md). The [secret rotation guide](protocol/secret-rotation.md) describes the customer-side coordinator, expiration policies, provider adapter and signed deployment evidence.
 
 ## Review access
 
