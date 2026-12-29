@@ -68,3 +68,36 @@ class ActionTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             gate(self.env)
         execute.assert_not_called()
+
+    @patch("gate.execute")
+    @patch("oidc.HTTPSConnection")
+    def test_submit_federated(self, https, execute):
+        profile=self.home/"ci.json"
+        issuer="https://login.example.invalid/realms/envarin"
+        profile.write_text(json.dumps(dict(directory="/vault",label="ci",client="pipeline",issuer=issuer,
+            api="https://api.invalid",set=str(uuid4()),environment=str(uuid4()),owner_pin="owner")))
+        self.env.update(GATE_MODE="submit-oidc",GATE_PROFILE=str(profile),GATE_SCHEMA="schema.json",
+                        GITHUB_ACTIONS="true",GITHUB_EVENT_NAME="push",ENVARIN_DEVICE_PASSWORD="unlock",
+                        ACTIONS_ID_TOKEN_REQUEST_TOKEN="request-only",
+                        ACTIONS_ID_TOKEN_REQUEST_URL="https://test.actions.githubusercontent.com/job?api-version=2")
+        response=https.return_value.getresponse.return_value
+        response.status=200
+        response.read.return_value=b'{"value":"one.two.three"}'
+        execute.return_value=(0,dict(status="ready",revision="9",build=self.env["GITHUB_SHA"]))
+        self.assertEqual(gate(self.env),(0,"ready","9"))
+        args,_,payload=execute.call_args.args
+        self.assertEqual(args[2],"submit-oidc")
+        self.assertEqual(payload,"unlock\none.two.three\n")
+        self.assertNotIn("one.two.three",args)
+        self.assertIn("api-version=2&audience=https%3A%2F%2Flogin.example.invalid%2Frealms%2Fenvarin",
+                      https.return_value.request.call_args.args[1])
+        response.status=302
+        with self.assertRaises(ValueError):
+            gate(self.env)
+        for override in (dict(ENVARIN_CLIENT_SECRET="no-fallback"),
+                         dict(ACTIONS_ID_TOKEN_REQUEST_URL="https://other.invalid/token"),
+                         dict(GITHUB_EVENT_NAME="pull_request_target")):
+            with self.assertRaises(ValueError):
+                gate({**self.env,**override})
+        self.assertEqual(execute.call_count,1)
+        self.assertEqual(https.call_count,2)

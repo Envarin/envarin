@@ -1,6 +1,6 @@
 # Envarin checks for GitHub Actions
 
-This [composite action](https://docs.github.com/en/actions/reference/workflows-and-actions/metadata-syntax#runs-for-composite-actions) has three modes. Use a trusted Linux or macOS runner with Python 3 and matching native `envarin-cli` and `envarin-device` binaries in an absolute directory. Build them following the [CI guide](../../protocol/ci-v1.md). The action never downloads executables. Replace `FULL_COMMIT_SHA` with the reviewed commit containing this action after publication.
+This [composite action](https://docs.github.com/en/actions/reference/workflows-and-actions/metadata-syntax#runs-for-composite-actions) has four modes. Use a trusted Linux or macOS runner with Python 3 and matching native `envarin-cli` and `envarin-device` binaries in an absolute directory. Build them following the [CI guide](../../protocol/ci-v1.md). The action never downloads executables. Replace `FULL_COMMIT_SHA` with the reviewed commit containing this action after publication.
 
 All checks expose a sanitized `status` and, where applicable, `revision`. A nonzero exit fails the step. Keep that failure blocking. Restrict changes to the workflow and runner configuration. Run untrusted builds separately from jobs with secrets, and never trust a binary or base contract supplied by a pull request.
 
@@ -48,6 +48,29 @@ Use a protected runner and GitHub environment on a trusted push or manual dispat
 ```
 
 Only `ready` succeeds. Submission pins the build to GITHUB_SHA. Use a required revision from the intended release when gating deployment. Omit the revision to submit for review against the current head. A submission never publishes a configuration revision.
+
+## Federate a protected workflow
+
+Use `submit-oidc` with the same protected runner profile. Configure Keycloak with the GitHub issuer, the exact approved subject and the profile's issuer URL as the audience. The server checkout's `federation/README.md` describes provisioning. Grant [GitHub OIDC permission](https://docs.github.com/en/actions/reference/security/oidc) only to the trusted job. The device password remains necessary to sign encrypted schema submissions. Never supply the Keycloak client secret in this mode.
+
+```yaml
+permissions:
+  contents: read
+  id-token: write
+
+steps:
+  - uses: Envarin/envarin/integrations/github-actions@FULL_COMMIT_SHA
+    env:
+      ENVARIN_DEVICE_PASSWORD: ${{ secrets.ENVARIN_CI_PASSWORD }}
+    with:
+      mode: submit-oidc
+      bin: /opt/envarin/bin
+      schema: target/envarin-schema.json
+      profile: /etc/envarin/ci-profile.json
+      revision: ${{ vars.APPROVED_RELEASE_REVISION }}
+```
+
+The action requests a fresh GitHub.com token for each submission. It passes the assertion through private stdin and forwards no GitHub request credentials to the CLI. The request targets an HTTPS Actions service host and refuses redirects. The action allows push and manual dispatch events only. Enforce the repository, workflow and branch or environment through GitHub protections and the exact identity provider subject. Do not rely on the event check alone. A token request failure or rejected assertion fails the gate without a secret fallback.
 
 ## Verify provider rotation before deployment
 

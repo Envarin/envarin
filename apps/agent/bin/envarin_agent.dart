@@ -20,7 +20,7 @@ envarin-agent once|watch DIR LABEL ISSUER API CLIENT SET ENV BINDING OWNER_PIN v
 envarin-agent once|watch|reconcile|recover DIR LABEL ISSUER API CLIENT SET ENV BINDING OWNER_PIN rotate POLICY_FILE
 envarin-agent attest DIR LABEL ISSUER API CLIENT SET ENV BINDING OWNER_PIN rotate POLICY_FILE BUILD_SHA RUN_ID-ATTEMPT
 envarin-agent emergency DIR LABEL ISSUER API CLIENT SET ENV BINDING OWNER_PIN rotate POLICY_FILE INCIDENT_UUID
-Supply device password via private stdin. For all commands except init supply the Keycloak client secret next.
+Supply device password via private stdin. For all commands except init supply the Keycloak client secret next unless ENVARIN_KUBERNETES_TOKEN_FILE is set.
 Exit codes are 0 for success or waiting, 2 for blocked, unconfigured or retry pending, and 1 for unavailable.
 $witnessUsage
 $incidentUsage''';
@@ -217,8 +217,9 @@ Future<void> main(List<String> args) async {
       stdout.writeln(jsonEncode(await local(args, password)));
       return;
     }
-    final secret = credential('Agent client secret: ');
-    if (password.isEmpty || secret.isEmpty) throw const Rejected();
+    final secret = Workload.serviceSecret(credential);
+    if (password.isEmpty || (secret.isEmpty && Workload.projection == null))
+      throw const Rejected();
     final watch = args.first == 'watch';
     var seconds = 30;
     do {

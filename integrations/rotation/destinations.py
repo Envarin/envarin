@@ -2,6 +2,7 @@
 import base64
 from http.client import HTTPSConnection
 import json
+from pathlib import Path
 import re
 import ssl
 from urllib.parse import urlsplit
@@ -14,7 +15,18 @@ def api(config, method, path, body=None, vault=False):
     url = urlsplit(config["origin"])
     require(url.scheme == "https" and url.hostname and not url.path and
             not url.query and not url.fragment and url.username is None)
-    token = private(config["token_file"]).decode("ascii")
+    if "service_account_token_file" in config:
+        # Projected volumes are symlinks. Reopen on every call after kubelet rotation.
+        require(not vault and config.get("kind") == "kubernetes" and "token_file" not in config)
+        source = Path(config["service_account_token_file"])
+        require(source.is_absolute() and source.is_file())
+        with source.open("rb") as stream:
+            raw = stream.read(32769)
+        require(len(raw)<=32768)
+        token = raw.decode("ascii").strip()
+        require(re.fullmatch(r"[a-zA-Z0-9_-]+\.[a-zA-Z0-9_-]+\.[a-zA-Z0-9_-]+",token))
+    else:
+        token = private(config["token_file"]).decode("ascii")
     require(token and all(32 < ord(c) < 127 for c in token))
     auth = {"X-Vault-Token": token} if vault else {"Authorization": "Bearer " + token}
     context = ssl.create_default_context(cafile=config.get("ca"))

@@ -37,7 +37,7 @@ class KubernetesTest(unittest.TestCase):
         self.addCleanup(stop)
         return proc
 
-    def test_api(self):
+    def start_api(self):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         self.home = Path(temp.name)
@@ -76,13 +76,40 @@ class KubernetesTest(unittest.TestCase):
                 time.sleep(.25)
         else:
             self.fail("Isolated API server failed to initialize")
+        return cfg
+
+    def test_api(self):
+        cfg = self.start_api()
         old = dict(binding=str(uuid4()),version=str(uuid4()),username="service_a",password="old")
         replacement = dict(old, version=str(uuid4()), username="service_b",password="new")
         path = "/api/v1/namespaces/default/secrets"
         obj = api(cfg,"POST",path,dict(apiVersion="v1",kind="Secret",type="Opaque",
                   metadata=dict(name="fixture"),stringData=old))
         cfg["uid"] = obj["metadata"]["uid"]
+        # No admin token is available to the Secret adapter.
+        sa = "/api/v1/namespaces/default/serviceaccounts"
+        api(cfg, "POST", sa, dict(apiVersion="v1", kind="ServiceAccount", metadata=dict(name="writer")))
+        prefix = "/apis/rbac.authorization.k8s.io/v1/namespaces/default"
+        group = "rbac.authorization.k8s.io"
+        api(cfg,"POST",prefix+"/roles",dict(apiVersion=group+"/v1",kind="Role",metadata=dict(name="writer"),
+            rules=[dict(apiGroups=[""],resources=["secrets"],resourceNames=["fixture"],verbs=["get","update"])]))
+        api(cfg,"POST",prefix+"/rolebindings",dict(apiVersion=group+"/v1",kind="RoleBinding",
+            metadata=dict(name="writer"),subjects=[dict(kind="ServiceAccount",namespace="default",name="writer")],
+            roleRef=dict(apiGroup=group,kind="Role",name="writer")))
+        def issue(audience):
+            token=api(cfg,"POST",sa+"/writer/token",dict(apiVersion="authentication.k8s.io/v1",
+                kind="TokenRequest",spec=dict(audiences=[audience],expirationSeconds=600)))
+            return token["status"]["token"]
+        source=self.home/"worker.jwt"
+        source.write_text(issue("https://lab.invalid"))
+        (self.home/"projected").symlink_to(source)
+        wrong=issue("vault")
+        del cfg["token_file"]
+        cfg["service_account_token_file"]=str(self.home/"projected")
         for write in (True,True,False):
             self.assertTrue(store(cfg,replacement,"service_a",old["version"],write))
         live = api(cfg,"GET",path+"/fixture")
         self.assertEqual({k:base64.b64decode(v).decode() for k,v in live["data"].items()},replacement)
+        source.write_text(wrong)
+        with self.assertRaises(ValueError):
+            api(cfg,"GET",path+"/fixture")

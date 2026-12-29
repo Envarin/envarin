@@ -19,6 +19,8 @@ The script builds Rust in release mode, resolves the locked Dart packages and se
 
 ## Rotate secrets
 
+Use [workload identities and Vault database leases](protocol/workload-identity.md) for per-process credentials.
+
 See [PostgreSQL, Vault and Kubernetes integration](integrations/rotation/README.md) for credential delivery and recovery. The [GitHub Action](integrations/github-actions/README.md) checks schemas and verifies signed rotation reports.
 
 For unattended rotation of provider-managed credentials, see [Agent rotation](protocol/agent-rotation.md). The [secret rotation guide](protocol/secret-rotation.md) describes the customer-side coordinator, expiration policies, provider adapter and signed deployment evidence.

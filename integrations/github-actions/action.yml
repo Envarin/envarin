@@ -2,7 +2,7 @@ name: Envarin deployment checks
 description: Compare schemas, submit a trusted build or verify a fresh Agent rotation attestation
 inputs:
   mode:
-    description: diff, submit or rotation
+    description: diff, submit, submit-oidc or rotation
     required: true
   bin:
     description: Absolute trusted directory containing envarin-cli and envarin-device

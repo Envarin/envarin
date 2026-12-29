@@ -5,8 +5,8 @@ part of 'connect.dart';
 Future<void> ciCommand(List<String> args) async {
   const usage =
       '''ci diff BASE_SCHEMA CANDIDATE_SCHEMA (offline, exit 3 for incompatible changes)
-ci submit DIR LABEL ISSUER API CLIENT SET ENV OWNER_PIN BUILD_SHA SCHEMA [--revision REV]
-Pass the device password and Keycloak client secret on separate lines via private stdin.
+ci submit|submit-oidc DIR LABEL ISSUER API CLIENT SET ENV OWNER_PIN BUILD_SHA SCHEMA [--revision REV]
+Pass the device password and client secret (submit) or assertion (submit-oidc) on separate lines via private stdin. Omit the client secret for projected Kubernetes tokens.
 Exit 0 ready, 2 pending owner action, 3 incompatible, 4 blocked, 1 unavailable.''';
   if (args.length == 1 && args.first == '--help') {
     stdout.writeln(usage);
@@ -40,7 +40,9 @@ Exit 0 ready, 2 pending owner action, 3 incompatible, 4 blocked, 1 unavailable.'
       args.length == 13 &&
       args[11] == '--revision' &&
       RegExp(r'^[1-9][0-9]*$').hasMatch(args.last);
-  if ((!pinned && args.length != 11) || args.first != 'submit') {
+  final federated = args.isNotEmpty && args.first == 'submit-oidc';
+  if ((!pinned && args.length != 11) ||
+      (!federated && args.first != 'submit')) {
     stderr.writeln(usage);
     exitCode = 64;
     return;
@@ -63,7 +65,8 @@ Exit 0 ready, 2 pending owner action, 3 incompatible, 4 blocked, 1 unavailable.'
       Uri.parse(issuer),
       Uri.parse(api),
       client,
-      credential('Keycloak client secret: '),
+      federated ? '' : Workload.serviceSecret(credential),
+      assertion: federated ? credential('Client assertion: ') : null,
     );
     try {
       final path = '/v1/ci/sets/$set/environments/$env';

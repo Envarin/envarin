@@ -120,7 +120,7 @@ Future<void> witnessCommand(List<String> args) async {
       ? readLabPassword(prompt)
       : stdin.readLineSync(encoding: utf8)!;
   final password = read('Witness device password: ');
-  final secret = init ? null : read('Witness client secret: ');
+  final secret = init ? null : Workload.serviceSecret(read);
   do {
     try {
       final result = await witness(args, password, secret);

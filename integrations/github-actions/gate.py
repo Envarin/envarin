@@ -9,6 +9,10 @@ import sys
 import time
 from uuid import UUID
 
+# -I excludes the script directory as well as the untrusted checkout.
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from oidc import assertion
+
 
 def require(ok):
     if not ok:
@@ -44,14 +48,19 @@ def gate(env):
     require(re.fullmatch(r"[a-f0-9]{40}|[a-f0-9]{64}", sha))
     revision = env.get("GATE_REV","")
     require(not revision or re.fullmatch(r"[1-9][0-9]{0,9}", revision))
-    if mode == "submit":
+    if mode in ("submit", "submit-oidc"):
         require(env["GITHUB_EVENT_NAME"] in ("push", "workflow_dispatch"))
         require(Path(env["GATE_PROFILE"]).is_absolute())
         profile = document(env["GATE_PROFILE"])
         args = [profile[k] for k in ("directory","label","issuer","api","client","set","environment","owner_pin")]
-        lines = [env["ENVARIN_DEVICE_PASSWORD"],env["ENVARIN_CLIENT_SECRET"]]
+        if mode == "submit-oidc":
+            require("ENVARIN_CLIENT_SECRET" not in env and env.get("GITHUB_ACTIONS")=="true")
+            credential = assertion(env, profile["issuer"])
+        else:
+            credential = env["ENVARIN_CLIENT_SECRET"]
+        lines = [env["ENVARIN_DEVICE_PASSWORD"],credential]
         require(all(s and "\n" not in s and "\r" not in s for s in lines))
-        command = [*cli, "submit", *args, sha, env["GATE_SCHEMA"]]
+        command = [*cli, mode, *args, sha, env["GATE_SCHEMA"]]
         if revision:
             command.extend(["--revision", revision])
         code, result = execute(command, device, "\n".join(lines)+"\n")

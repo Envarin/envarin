@@ -35,15 +35,28 @@ class Workload {
     return key['pin'];
   }
 
+  static String? get projection =>
+      Platform.environment['ENVARIN_KUBERNETES_TOKEN_FILE'];
+
+  static String serviceSecret(String Function(String) prompt) =>
+      projection == null ? prompt('Keycloak client secret: ') : '';
+
   static Future<Connection> login(
     Uri issuer,
     Uri api,
     String client,
-    String secret,
-  ) async {
+    String secret, {
+    String? assertion,
+  }) async {
     _trusted(issuer);
     _trusted(api);
     if (api.path.isNotEmpty && api.path != '/') throw const Rejected();
+    final file = projection;
+    if (file != null) {
+      if (assertion != null || secret.isNotEmpty) throw const Rejected();
+      assertion = await projectedToken(file);
+    }
+    if ((assertion == null) == secret.isEmpty) throw const Rejected();
     final http = HttpClient()..findProxy = (_) => 'DIRECT';
     try {
       final request = await http.postUrl(
@@ -58,7 +71,13 @@ class Workload {
         Uri(
           queryParameters: {
             'client_id': client,
-            'client_secret': secret,
+            if (assertion == null)
+              'client_secret': secret
+            else ...{
+              'client_assertion_type':
+                  'urn:ietf:params:oauth:client-assertion-type:jwt-bearer',
+              'client_assertion': assertionToken(assertion),
+            },
             'grant_type': 'client_credentials',
           },
         ).query,
@@ -88,6 +107,8 @@ class Workload {
     String instance,
     String action, {
     List<String> command = const [],
+    String? leaseFile,
+    Future<Connection> Function()? refresh,
   }) async {
     final base = '/v1/releases/$id';
     final release = await session.request('GET', base);
@@ -97,16 +118,34 @@ class Workload {
     final values = (snapshot['values'] as Map).cast<String, String>();
     if (action == 'fetch') return 'retrieved';
     final check = action == 'check';
+    final leased = action == 'run-leased';
+    if (leased && (leaseFile == null || refresh == null))
+      throw const Rejected();
     if (!check &&
-        (action != 'run' || command.isEmpty || !File(command.first).isAbsolute))
+        ((!leased && action != 'run') ||
+            command.isEmpty ||
+            !File(command.first).isAbsolute))
       throw const Rejected();
     final mode = check ? 'environment' : 'exit';
-    final challenge = await session.request(
+    var challenge = await session.request(
       'POST',
       '$base/challenges/$instance/$mode',
     );
     final bool success;
-    if (check) {
+    if (leased) {
+      final childValues = Map<String, String>.of(values);
+      final lease = await DatabaseLease.open(
+        leaseFile!,
+        childValues.remove('ENVARIN_DATABASE_LEASE'),
+      );
+      success = await lease.supervise(command, childValues, () async {
+        session = await refresh!();
+        challenge = await session.request(
+          'POST',
+          '$base/challenges/$instance/$mode',
+        );
+      });
+    } else if (check) {
       final host = Platform.environment;
       var matches = true;
       for (final entry in values.entries) {
@@ -147,7 +186,7 @@ class Workload {
 Future<void> workloadCommand(List<String> args) async {
   if (args.length == 1 && args.first == '--help') {
     stdout.writeln(
-      'workload key DIR LABEL PUBLIC_FILE\nworkload fetch|check|run DIR LABEL ISSUER API CLIENT RELEASE RECEIPT INSTANCE [-- /absolute/program args...]\nSupply device password and then client secret on separate lines via private stdin. key needs only the password.',
+      'workload key DIR LABEL PUBLIC_FILE\nworkload fetch|check|run DIR LABEL ISSUER API CLIENT RELEASE RECEIPT INSTANCE [-- /absolute/program args...]\nworkload run-leased DIR LABEL ISSUER API CLIENT RELEASE RECEIPT INSTANCE PROFILE -- /absolute/program args...\nSupply device password and then client secret via private stdin. Omit the client secret for key or ENVARIN_KUBERNETES_TOKEN_FILE.',
     );
     return;
   }
@@ -166,14 +205,14 @@ Future<void> workloadCommand(List<String> args) async {
       return;
     }
     if (!((args.length == 9 && ['fetch', 'check'].contains(args.first)) ||
-        (args.length >= 11 && args.first == 'run' && args[9] == '--')))
+        (args.length >= 11 && args.first == 'run' && args[9] == '--') ||
+        (args.length >= 12 && args.first == 'run-leased' && args[10] == '--')))
       throw const Rejected();
-    final session = await Workload.login(
-      Uri.parse(args[3]),
-      Uri.parse(args[4]),
-      args[5],
-      credential('Keycloak client secret: '),
-    );
+    final secret = Workload.serviceSecret(credential);
+    Future<Connection> login() =>
+        Workload.login(Uri.parse(args[3]), Uri.parse(args[4]), args[5], secret);
+    var session = await login();
+    final leased = args.first == 'run-leased';
     try {
       final result = await worker.perform(
         session,
@@ -181,7 +220,12 @@ Future<void> workloadCommand(List<String> args) async {
         args[7],
         args[8],
         args.first,
-        command: args.skip(10).toList(),
+        command: args.skip(leased ? 11 : 10).toList(),
+        leaseFile: leased ? args[9] : null,
+        refresh: () async {
+          session.close();
+          return session = await login();
+        },
       );
       stdout.writeln(result);
       if (result == 'mismatch' || result == 'failed') exitCode = 2;
