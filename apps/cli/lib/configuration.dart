@@ -63,8 +63,10 @@ String newIdentifier() {
 extension Configuration on Administration {
   Future<dynamic> configuration(
     List<String> input,
-    String Function(String) prompt,
-  ) async {
+    String Function(String) prompt, {
+    String? rotation,
+    Json? expectedGraph,
+  }) async {
     final reveal = input.last == '--reveal';
     final preview = input.first == 'preview';
     if (preview &&
@@ -157,7 +159,7 @@ extension Configuration on Administration {
             'The owner and any assigned reviewers can read this message (${reviewers.length} reviewer devices). Omit variable names and values.',
           );
         final notes = await governance('write', {
-          'id': _identifier(),
+          'id': rotation ?? _identifier(),
           'project': head['project'],
           'set': head['set'],
           'scope': batch['scope'],
@@ -211,6 +213,13 @@ extension Configuration on Administration {
         'peers': await peers(set),
         'change': change,
       });
+      if (expectedGraph != null && packet['status'] != 'blocked') {
+        final parents = packet['previous'] as Json;
+        requireRotation(
+          parents.length == expectedGraph.length &&
+              parents.keys.every((k) => parents[k] == expectedGraph[k]),
+        );
+      }
       return submit('sets/$set', doc, packet);
     }
 

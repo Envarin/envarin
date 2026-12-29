@@ -1,6 +1,6 @@
 # Recertify environment access
 
-Use the connected CLI with the selected owner relationship and the device that owns the environment. This proof of concept needs matching V12 server, native device, witness and CLI builds. Use synthetic data.
+Use the connected CLI with the selected owner relationship and the device that owns the environment. Access reviews require schema V12 or later. Use matching server, native device, witness and CLI builds. Use synthetic data.
 
 ## Set three independent schedules
 

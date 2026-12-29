@@ -11,11 +11,13 @@ import 'identity.dart';
 import 'crypto_health.dart';
 import 'exports.dart';
 import 'schema.dart';
+import 'rotation_policy.dart';
 
 part 'admin.dart';
 part 'configuration.dart';
 part 'ci.dart';
 part 'workload.dart';
+part 'rotation.dart';
 
 const _client = 'envarin-cli';
 String _encode(List<int> data) => base64UrlEncode(data).replaceAll('=', '');

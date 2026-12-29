@@ -364,6 +364,41 @@ fn resolve(docs: &mut Documents) -> Result<()> {
     Ok(())
 }
 
+// Trace entry provenance instead of guessing relationships from equal plaintext.
+// A pinned or overridden consumer can retain an old credential indefinitely.
+fn consumers(
+    docs: &Documents,
+    source: &str,
+    entry: &str,
+    env: &str,
+    value: &str,
+) -> Result<BTreeSet<String>> {
+    let default = default_mode(docs, env)?;
+    let mut pending = vec![(source.to_owned(), entry.to_owned())];
+    let mut affected = BTreeSet::new();
+    let mut seen = BTreeSet::new();
+    while let Some((set, key)) = pending.pop() {
+        ensure(seen.insert((set.clone(), key.clone())))?;
+        affected.insert(set.clone());
+        for (consumer, doc) in docs {
+            for (id, link) in active(&doc.links, env).filter(|(_, l)| l.source == set) {
+                let imported = fingerprint(&(VERSION, "import", id, &key))?;
+                if let Some(input) = link.inputs.get(&imported) {
+                    ensure(
+                        (link.mode == Mode::Live
+                            || link.mode == Mode::Inherit && default == Mode::Live)
+                            && !link.overrides.contains_key(&imported)
+                            && input.kind == Kind::Secret
+                            && input.value == value,
+                    )?;
+                    pending.push((consumer.clone(), imported));
+                }
+            }
+        }
+    }
+    Ok(affected)
+}
+
 pub(super) struct Graph {
     heads: BTreeMap<String, Head>,
     docs: Documents,
@@ -392,6 +427,43 @@ impl Graph {
             before,
             target,
         })
+    }
+    pub(super) fn rotation(
+        &self,
+        env: &str,
+        entry: &str,
+        current: &str,
+        candidate: Option<&str>,
+    ) -> Result<Value> {
+        ensure(
+            !env.is_empty()
+                && env != "base"
+                && !current.is_empty()
+                && candidate.is_none_or(|v| !v.is_empty() && v != current),
+        )?;
+        let source = self.docs[&self.target]
+            .entries
+            .get(entry)
+            .ok_or(Error::Denied)?;
+        let Some(Declaration::Override(value)) = source.environments.get(env) else {
+            return Err(Error::Denied);
+        };
+        let replaced = candidate == Some(value.as_str());
+        ensure(source.kind == Kind::Secret && (replaced || value == current))?;
+        let affected = consumers(&self.docs, &self.target, entry, env, value)?;
+        let mut heads = BTreeMap::new();
+        for set in affected {
+            let head = &self.heads[&set];
+            heads.insert(
+                set,
+                json!({"revision":head.revision,"digest":head.packet.digest()?}),
+            );
+        }
+        let mut graph = BTreeMap::new();
+        for (id, head) in &self.heads {
+            graph.insert(id, head.packet.digest()?);
+        }
+        Ok(json!({"replaced":replaced,"heads":heads,"graph":graph}))
     }
     pub(super) fn list(&self, env: &str) -> Result<Value> {
         let default = default_mode(&self.docs, env)?;
@@ -616,6 +688,40 @@ mod tests {
             inputs: BTreeMap::new(),
             overrides: BTreeMap::new(),
         }
+    }
+
+    #[test]
+    fn rotation_follows_secret_provenance_and_rejects_pins() -> Result<()> {
+        let mut source = document();
+        source
+            .entries
+            .insert("one".into(), entry("TOKEN", Kind::Secret));
+        let mut client = document();
+        client
+            .links
+            .insert("link".into(), include("source", &["one"]));
+        let imported = fingerprint(&(VERSION, "import", "link", "one"))?;
+        let mut nested = document();
+        nested
+            .links
+            .insert("second".into(), include("client", &[&imported]));
+        let mut docs = Documents::from([
+            ("source".into(), source),
+            ("client".into(), client),
+            ("nested".into(), nested),
+        ]);
+        resolve(&mut docs)?;
+        assert_eq!(consumers(&docs, "source", "one", "prod", "base")?.len(), 3);
+        assert_eq!(consumers(&docs, "source", "one", "test", "base")?.len(), 1);
+        assert!(consumers(&docs, "source", "one", "prod", "different").is_err());
+        docs.get_mut("nested")
+            .unwrap()
+            .links
+            .get_mut("second")
+            .unwrap()
+            .mode = Mode::Pinned;
+        assert!(consumers(&docs, "source", "one", "prod", "base").is_err());
+        Ok(())
     }
 
     #[test]

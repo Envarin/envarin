@@ -8,6 +8,7 @@ mod deployment;
 mod governance;
 mod inventory;
 mod references;
+mod rotation;
 mod schema;
 use super::{Holder, Record, VERSION as PROJECT};
 use crate::scenario::{PublicKeys, Signatures, check_both};
@@ -486,6 +487,9 @@ struct Replacement {
 #[derive(Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 enum Command {
+    Rotation {
+        request: Box<rotation::Request>,
+    },
     Inventory {
         project: String,
         heads: Vec<Head>,
@@ -589,6 +593,7 @@ pub(super) fn execute(operation: &Value, h: &Holder, root: &PublicKeys) -> Resul
 impl Command {
     fn execute(self, h: &Holder, root: &PublicKeys) -> Result<Value> {
         match self {
+            Self::Rotation { request } => request.execute(h),
             Self::Inventory {
                 project,
                 heads,

@@ -77,7 +77,10 @@ impl History {
         if frame[5] == "witness-pulse" {
             self.pulses.insert(head.height, head.root.clone());
         } else if frame[7] != "-"
-            && !matches!(frame[5].as_str(), "config-revision" | "access-review")
+            && !matches!(
+                frame[5].as_str(),
+                "config-revision" | "access-review" | "secret-rotation"
+            )
         {
             self.live.push(Leaf {
                 env: frame[7].clone(),

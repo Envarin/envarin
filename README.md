@@ -17,6 +17,10 @@ The owner invites a second client without encrypting the revision again. The dep
 
 The script builds Rust in release mode, resolves the locked Dart packages and sets `ENVARIN_POC_LIBRARY` for the process. The first run downloads dependencies. No backend or account is required.
 
+## Rotate secrets
+
+The [secret rotation guide](protocol/secret-rotation.md) describes the customer-side coordinator, expiration policies, provider adapter and signed deployment evidence.
+
 ## Review access
 
 Use the [access review walkthrough](protocol/access-reviews.md) to set separate schedules for users, suppliers and service accounts, sign decisions and retire overdue grants.

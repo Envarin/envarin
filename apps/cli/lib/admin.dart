@@ -7,6 +7,7 @@ members ORG | suspend ORG MEMBERSHIP | cancel-join ORG INVITE
 audit-head PROJECT | witness-add PROJECT CLIENT SUBJECT | witness-revoke PROJECT READER
 audit-retention PROJECT ENV [DAYS] | audit-hold PROJECT ENV | audit-release PROJECT ENV HOLD_ID
 audit-expire PROJECT ENV ARCHIVE WITNESS_PIN
+rotation-check FILE | rotation-tick FILE | rotation-watch FILE SECONDS
 access-reviews ENV | review-history ENV [AFTER_ORDINAL] | review-sweep ENV
 review-schedule ENV CATEGORY MODE INTERVAL_SECONDS GRACE_SECONDS REASON_UUID
 recertify ENV CATEGORY TARGET confirm|suspend|reinstate STAMP REASON_UUID
@@ -170,6 +171,52 @@ class Administration {
     }
 
     switch (words) {
+      case ['rotation-check' || 'rotation-tick', final file]:
+      case ['rotation-watch', final file, _]:
+        if (_identity == null) throw const Rejected();
+        final interval = words.length == 3 ? int.parse(words.last) : null;
+        if (interval != null && (interval < 1 || interval > 86400))
+          throw const Rejected();
+        final input = File(file);
+        if (await input.length() > 256 * 1024) throw const Rejected();
+        final policy = RotationPolicy(
+          jsonDecode(await input.readAsString()) as Json,
+        );
+        final unlock = password('Device password: ');
+        while (true) {
+          // Publishing any edit can invalidate a pending approval elsewhere
+          // in the project. Give in-flight cycles priority over new work.
+          final jobs = [
+            for (final item in policy.secrets)
+              _Rotation(this, policy, item, unlock),
+          ];
+          for (final job in jobs) {
+            await job.read();
+          }
+          final results = <Json>[];
+          var busy = jobs.any((job) => job.activeCycle);
+          for (final job in jobs) {
+            final queued =
+                busy && !job.activeCycle && words.first != 'rotation-check';
+            try {
+              final result = await job.tick(
+                queued || words.first == 'rotation-check',
+              );
+              if (queued && result['status'] != 'current')
+                result['status'] = 'queued';
+              results.add(result);
+            } on ApiError catch (e) {
+              if (e.status == 401) rethrow;
+              results.add(job.result('blocked'));
+            } on Object {
+              results.add(job.result('blocked'));
+            }
+            busy = busy || job.activeCycle;
+          }
+          if (interval == null) return results;
+          stdout.writeln(jsonEncode(results));
+          await Future<void>.delayed(Duration(seconds: interval));
+        }
       case ['access-reviews', final env]:
         return reviewQueue(env);
       case ['review-history', final env, ...final args] when args.length <= 1:

@@ -206,11 +206,11 @@ impl Deployment {
                     let result: u8 = report.open(h, "report")?;
                     ensure(result <= 1)?;
                     observations.push(
-                        json!({"instance":c[2],"mode":c[3],"observed":c[5],"success":result==1}),
+                        json!({"instance":c[2],"mode":c[3],"challenge":c[4],"observed":c[5],"success":result==1}),
                     );
                 }
                 Ok(
-                    json!({"environment":scope[3],"target":scope[6],"revision":scope[2],"readiness":scope.get(11).map(String::as_str).unwrap_or("unavailable"),"observations":observations}),
+                    json!({"environment":scope[3],"target":scope[6],"pin":scope[5],"client":scope[7],"subject":scope[8],"digest":scope.get(10),"revision":scope[2],"readiness":scope.get(11).map(String::as_str).unwrap_or("unavailable"),"observations":observations}),
                 )
             }
         }
