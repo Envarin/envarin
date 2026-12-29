@@ -17,9 +17,10 @@ part 'incident_commands.dart';
 const usage =
     '''envarin-agent init DIR LABEL ISSUER API CLIENT SET ENV BINDING OWNER_PIN validate|refresh|rotate REV ANCHOR MIN_APPROVALS MIN_INTERNAL [OWNER_ORG] [--witness ARCHIVE PIN MAX_AGE_SECONDS]
 envarin-agent once|watch DIR LABEL ISSUER API CLIENT SET ENV BINDING OWNER_PIN validate|refresh
-envarin-agent once|watch DIR LABEL ISSUER API CLIENT SET ENV BINDING OWNER_PIN rotate POLICY_FILE
+envarin-agent once|watch|reconcile|recover DIR LABEL ISSUER API CLIENT SET ENV BINDING OWNER_PIN rotate POLICY_FILE
+envarin-agent attest DIR LABEL ISSUER API CLIENT SET ENV BINDING OWNER_PIN rotate POLICY_FILE BUILD_SHA RUN_ID-ATTEMPT
 envarin-agent emergency DIR LABEL ISSUER API CLIENT SET ENV BINDING OWNER_PIN rotate POLICY_FILE INCIDENT_UUID
-Supply device password via private stdin. For once/watch/emergency supply the Keycloak client secret next.
+Supply device password via private stdin. For all commands except init supply the Keycloak client secret next.
 Exit codes are 0 for success or waiting, 2 for blocked, unconfigured or retry pending, and 1 for unavailable.
 $witnessUsage
 $incidentUsage''';
@@ -175,13 +176,32 @@ Future<void> main(List<String> args) async {
   final init = args.isNotEmpty && args.first == 'init';
   final rotation = args.length > 10 && args[10] == 'rotate';
   final emergency = args.isNotEmpty && args.first == 'emergency';
+  final attest = args.isNotEmpty && args.first == 'attest';
   if ((init
           ? ![15, 16, 19, 20].contains(args.length)
-          : args.length != (rotation ? (emergency ? 13 : 12) : 11)) ||
+          : args.length !=
+                (rotation
+                    ? (attest
+                          ? 14
+                          : emergency
+                          ? 13
+                          : 12)
+                    : 11)) ||
+      (attest &&
+          (!rotation ||
+              !RegExp(r'^(?:[0-9a-f]{40}|[0-9a-f]{64})$').hasMatch(args[12]) ||
+              !RegExp(
+                r'^[1-9][0-9]{0,19}-[1-9][0-9]{0,9}$',
+              ).hasMatch(args[13]))) ||
       (emergency && (!rotation || !uuid.hasMatch(args.last))) ||
       ([16, 20].contains(args.length) && !uuid.hasMatch(args[15])) ||
       (args.length >= 19 && args[args.length - 4] != '--witness') ||
-      !['init', 'once', 'watch', 'emergency'].contains(args.first) ||
+      ![
+        'init',
+        'once',
+        'watch',
+        if (rotation) ...['emergency', 'reconcile', 'recover', 'attest'],
+      ].contains(args.first) ||
       !['validate', 'refresh', 'rotate'].contains(args[10]) ||
       !args.sublist(6, 9).every(uuid.hasMatch)) {
     stderr.writeln(usage);

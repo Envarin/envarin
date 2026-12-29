@@ -1,0 +1,46 @@
+name: Envarin deployment checks
+description: Compare schemas, submit a trusted build or verify a fresh Agent rotation attestation
+inputs:
+  mode:
+    description: diff, submit or rotation
+    required: true
+  bin:
+    description: Absolute trusted directory containing envarin-cli and envarin-device
+    required: true
+  schema:
+    description: Candidate schema for diff or submit
+  base:
+    description: Trusted base schema for diff
+  profile:
+    description: Protected local runner configuration for submit
+  report:
+    description: Signed Agent attestation file for rotation
+  agent-pin:
+    description: Independently configured rotation Agent pin
+  assignment:
+    description: Expected rotation assignment UUID
+  revision:
+    description: Required rotation set revision or optional submission revision
+outputs:
+  status:
+    description: Sanitized outcome
+    value: ${{ steps.gate.outputs.status }}
+  revision:
+    description: Checked revision if available
+    value: ${{ steps.gate.outputs.revision }}
+runs:
+  using: composite
+  steps:
+    - id: gate
+      shell: bash
+      env:
+        GATE_MODE: ${{ inputs.mode }}
+        GATE_BIN: ${{ inputs.bin }}
+        GATE_SCHEMA: ${{ inputs.schema }}
+        GATE_BASE: ${{ inputs.base }}
+        GATE_PROFILE: ${{ inputs.profile }}
+        GATE_REPORT: ${{ inputs.report }}
+        GATE_PIN: ${{ inputs.agent-pin }}
+        GATE_JOB: ${{ inputs.assignment }}
+        GATE_REV: ${{ inputs.revision }}
+      run: python3 -I "$GITHUB_ACTION_PATH/gate.py"

@@ -2,6 +2,8 @@
 
 Use this proof of concept with synthetic credentials and the matching server. Choose a provider that can keep two generations active, retry a request by cycle ID and report the state of both generations. The customer runs the Agent and controls which provider and deployment adapters it can invoke.
 
+See the [PostgreSQL, Vault and Kubernetes walkthrough](../integrations/rotation/README.md) for a concrete setup and the `reconcile` and `recover` commands. Use [signed rotation attestations](../integrations/github-actions/README.md) to gate a deployment without exposing Agent credentials to CI.
+
 ## Choose the credential model
 
 * **Provider-managed credentials** use a stable handle in Envarin. The deployment system resolves that handle to a selected provider generation and installs the credential. The Agent works with version IDs. Neither the provider's admin credential nor any workload value belongs in the policy.

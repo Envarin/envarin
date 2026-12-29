@@ -27,7 +27,7 @@ def exchange(directory, request):
     # cross the Agent boundary. This lab mounts a private per-instance file.
     version = identifier(request["version"])
     pair = transact(directory, dict(request, op="verify"))
-    require(pair["previous_status"] == "active")
+    require(op == "observe" or pair["previous_status"] == "active")
     with sqlite3.connect((directory / "authority.db").as_uri()+"?mode=rw", uri=True) as db:
         db.execute("BEGIN IMMEDIATE")
         expected = token((directory / "root").read_bytes(), version)

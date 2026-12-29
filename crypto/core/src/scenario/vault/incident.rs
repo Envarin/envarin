@@ -24,7 +24,11 @@ struct Request {
 
 impl Request {
     fn message(&self) -> Result<(&str, &str, &str, &str)> {
-        if !matches!(self.purpose.as_str(), "record" | "observation") || !audit::hex(&self.digest) {
+        if !matches!(
+            self.purpose.as_str(),
+            "record" | "observation" | "rotation-gate-v1"
+        ) || !audit::hex(&self.digest)
+        {
             return Err(Error::Denied);
         }
         Ok((DOMAIN, &self.purpose, &self.digest, &self.pin))
@@ -72,6 +76,7 @@ mod tests {
         verify(&bytes(&r)?)?;
         for (k, v) in [
             ("purpose", "observation".to_string()),
+            ("purpose", "rotation-gate-v1".to_string()),
             ("pin", "other".into()),
             ("digest", "b".repeat(64)),
         ] {

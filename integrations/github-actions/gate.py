@@ -1,0 +1,90 @@
+"""GitHub composite action entry point. Never emit native output or workflow inputs."""
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+import time
+from uuid import UUID
+
+
+def require(ok):
+    if not ok:
+        raise ValueError("Invalid gate input")
+
+
+def document(path):
+    file = Path(path)
+    require(file.is_file() and not file.is_symlink() and file.stat().st_size <= 65536)
+    return json.loads(file.read_bytes())
+
+
+def execute(args, device, data=""):
+    result = subprocess.run(args, input=data.encode(), capture_output=True, timeout=90,
+                            env={"ENVARIN_POC_DEVICE":str(device)})
+    require(result.returncode in (0, 2, 3, 4))
+    return result.returncode, json.loads(result.stdout)
+
+
+def gate(env):
+    mode = env["GATE_MODE"]
+    root = Path(env["GATE_BIN"])
+    require(root.is_absolute())
+    device = root / "envarin-device"
+    cli = [root / "envarin-cli", "ci"]
+    if mode == "diff":
+        code, result = execute([*cli, "diff", env["GATE_BASE"], env["GATE_SCHEMA"]], device)
+        status = result["compatibility"]
+        require({"identical":0, "compatible":0, "incompatible":3}[status] == code)
+        return code, status, ""
+
+    sha = env["GITHUB_SHA"]
+    require(re.fullmatch(r"[a-f0-9]{40}|[a-f0-9]{64}", sha))
+    revision = env.get("GATE_REV","")
+    require(not revision or re.fullmatch(r"[1-9][0-9]{0,9}", revision))
+    if mode == "submit":
+        require(env["GITHUB_EVENT_NAME"] in ("push", "workflow_dispatch"))
+        require(Path(env["GATE_PROFILE"]).is_absolute())
+        profile = document(env["GATE_PROFILE"])
+        args = [profile[k] for k in ("directory","label","issuer","api","client","set","environment","owner_pin")]
+        lines = [env["ENVARIN_DEVICE_PASSWORD"],env["ENVARIN_CLIENT_SECRET"]]
+        require(all(s and "\n" not in s and "\r" not in s for s in lines))
+        command = [*cli, "submit", *args, sha, env["GATE_SCHEMA"]]
+        if revision:
+            command.extend(["--revision", revision])
+        code, result = execute(command, device, "\n".join(lines)+"\n")
+        status = result["status"]
+        require({"ready":0,"pending":2,"incompatible":3,"blocked":4}[status] == code)
+        actual = str(result["revision"])
+        require(result["build"] == sha and re.fullmatch(r"[1-9][0-9]{0,9}",actual)
+                and (not revision or revision == actual))
+        return code, status, actual
+
+    require(mode=="rotation" and revision and str(UUID(env["GATE_JOB"])) == env["GATE_JOB"])
+    packet = document(env["GATE_REPORT"])
+    body = packet["body"]
+    run = env["GITHUB_RUN_ID"] + "-" + env["GITHUB_RUN_ATTEMPT"]
+    require(isinstance(body,list) and len(body)==7 and
+            body[:5]==["consistent",env["GATE_JOB"],revision,sha,run])
+    issued, expiry = body[5:]
+    require(type(issued) is int and type(expiry) is int and
+            issued <= int(time.time()) < expiry <= issued+60)
+    message = dict(op="verify",purpose="rotation-gate-v1",pin=env["GATE_PIN"],
+                   digest=hashlib.sha256(json.dumps(body,separators=(",",":")).encode()).hexdigest(),
+                   proof=packet["proof"])
+    code, result = execute([device, "incident-verify", "v1"],device,json.dumps(message)+"\n")
+    require(code==0 and result=={"ok":True} and int(time.time()) < expiry)
+    return 0,"consistent",revision
+
+
+if __name__ == "__main__":
+    try:
+        code, status, revision = gate(os.environ)
+        with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
+            output.write(f"status={status}\nrevision={revision}\n")
+        print("Envarin",status)
+        sys.exit(code)
+    except Exception:
+        sys.exit("Envarin check unavailable or invalid")

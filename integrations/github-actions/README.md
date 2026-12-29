@@ -1,0 +1,76 @@
+# Envarin checks for GitHub Actions
+
+This [composite action](https://docs.github.com/en/actions/reference/workflows-and-actions/metadata-syntax#runs-for-composite-actions) has three modes. Use a trusted Linux or macOS runner with Python 3 and matching native `envarin-cli` and `envarin-device` binaries in an absolute directory. Build them following the [CI guide](../../protocol/ci-v1.md). The action never downloads executables. Replace `FULL_COMMIT_SHA` with the reviewed commit containing this action after publication.
+
+All checks expose a sanitized `status` and, where applicable, `revision`. A nonzero exit fails the step. Keep that failure blocking. Restrict changes to the workflow and runner configuration. Run untrusted builds separately from jobs with secrets, and never trust a binary or base contract supplied by a pull request.
+
+## Offline compatibility
+
+Provide two existing schema files. Obtain the baseline from a trusted source. The offline check needs no device, client secret or Agent access.
+
+```yaml
+- uses: Envarin/envarin/integrations/github-actions@FULL_COMMIT_SHA
+  with:
+    mode: diff
+    bin: /opt/envarin/bin
+    base: approved/schema.json
+    schema: target/envarin-schema.json
+```
+
+## Submit a trusted build
+
+Use a protected runner and GitHub environment on a trusted push or manual dispatch. The action passes the device password and client secret to the CLI on stdin. Supply only the dedicated CI identity. Keep its vault and profile outside the checkout. The profile is trusted routing information and must be writable only by the runner administrator.
+
+```json
+{
+  "directory":"/srv/envarin/ci",
+  "label":"runner",
+  "issuer":"https://login.example.invalid/realms/customer",
+  "api":"https://api.example.invalid",
+  "client":"schema-ci",
+  "set":"SET_UUID",
+  "environment":"ENV_UUID",
+  "owner_pin":"TRUSTED_OWNER_PIN"
+}
+```
+
+```yaml
+- uses: Envarin/envarin/integrations/github-actions@FULL_COMMIT_SHA
+  env:
+    ENVARIN_DEVICE_PASSWORD: ${{ secrets.ENVARIN_CI_PASSWORD }}
+    ENVARIN_CLIENT_SECRET: ${{ secrets.ENVARIN_CI_CLIENT_SECRET }}
+  with:
+    mode: submit
+    bin: /opt/envarin/bin
+    schema: target/envarin-schema.json
+    profile: /etc/envarin/ci-profile.json
+    revision: ${{ vars.APPROVED_RELEASE_REVISION }}
+```
+
+Only `ready` succeeds. Submission pins the build to GITHUB_SHA. Use a required revision from the intended release when gating deployment. Omit the revision to submit for review against the current head. A submission never publishes a configuration revision.
+
+## Verify provider rotation before deployment
+
+Run the following on the customer Agent host after at least one [provider rotation](../rotation/README.md) has completed. Obtain the commit, run ID and attempt for this workflow through a trusted integration. The host chooses the assignment and all connection parameters. Only the build and run coordinates vary. Pass the Agent password and service secret through private stdin.
+
+```sh
+./scripts/agent.sh attest DIR LABEL ISSUER API CLIENT SET ENV JOB OWNER_PIN rotate POLICY_FILE \
+  "$GITHUB_SHA" "$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" > rotation.json
+```
+
+After exit 0 transfer the report to the runner through an existing artifact channel and check it immediately. This action verifies the report locally. It does not contact the customer Agent or start a rotation. For automated use, arrange the request and response through your deployment controller. Keep the Agent vault and provider credentials off the runner.
+
+```yaml
+- uses: Envarin/envarin/integrations/github-actions@FULL_COMMIT_SHA
+  with:
+    mode: rotation
+    bin: /opt/envarin/bin
+    report: rotation.json
+    agent-pin: ${{ vars.ROTATION_AGENT_PIN }}
+    assignment: ${{ vars.ROTATION_ASSIGNMENT }}
+    revision: ${{ vars.ROTATION_SET_REVISION }}
+```
+
+Pin the Agent public fingerprint, assignment UUID and revision of the provider handle set through protected configuration. The Agent checks its live authorization, journal, current generation, old credential revocation and every workload observation before signing. The report expires at the earliest of 60 seconds, the renewal deadline or the assignment expiry. It can be verified multiple times in that same workflow attempt during this interval. A later revocation cannot invalidate an already issued offline report before its expiry. Synchronize clocks and mint a new report for each attempt.
+
+Run `python3 -m unittest discover -s integrations/github-actions` after building the CLI. The matching server lab tests the signed report with the actual Agent, including changed run attempts and forged report contents.

@@ -155,9 +155,56 @@ Future<(bool, int)> rotate(
     await lock.lock();
     final state = await journal.load(scope['policy']);
     final worker = RotationWorker(policy, journal, state, journal.now);
-    final result = await worker.tick(
-      args.first == 'emergency' ? args[12] : null,
-    );
+    if (args.first == 'attest') {
+      final result = await worker.reconcile();
+      if (result['status'] != 'consistent') {
+        stdout.writeln(jsonEncode({'status': result['status']}));
+        return (false, 30);
+      }
+      await journal.check();
+      final issued = journal.now();
+      final expiry = [
+        issued + 60,
+        int.parse(job['expires']),
+        result['schedule']['due'] as int,
+      ].reduce((a, b) => a < b ? a : b);
+      requireRotation(expiry > issued);
+      final body = [
+        'consistent',
+        args[8],
+        job['revision'],
+        args[12],
+        args[13],
+        issued,
+        expiry,
+      ];
+      final signer = await Participant.vault(
+        LabRole.member,
+        'project',
+        Directory(args[1]),
+        args[2],
+        [password],
+      );
+      try {
+        final proof = await signer.request('incident_sign', {
+          'purpose': 'rotation-gate-v1',
+          'pin': job['pin'],
+          'digest': incidentHash(body),
+        });
+        stdout.writeln(jsonEncode({'body': body, 'proof': proof}));
+      } finally {
+        await signer.close();
+      }
+      return (true, 30);
+    }
+    if (args.first == 'reconcile') {
+      final result = await worker.reconcile();
+      stdout.writeln(jsonEncode(result));
+      return (result['status'] == 'consistent', 30);
+    }
+    final result = args.first == 'recover'
+        ? await worker.recover()
+        : await worker.tick(args.first == 'emergency' ? args[12] : null);
     stdout.writeln(jsonEncode(result));
     final delay = ((result['next_run'] as int) - journal.now()).clamp(1, 30);
     return (result['status'] != 'retry' && result['failures'] == 0, delay);

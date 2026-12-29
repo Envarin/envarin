@@ -2,6 +2,8 @@
 
 Use `ci diff` in pull requests with no credentials. Use `ci submit` on a trusted runner to send a generated contract to the owner, compare it against the current repository layer and gate a deployment. The only successful deployment result is `ready`. Schema submission never publishes a configuration revision.
 
+Use the [GitHub Action](../integrations/github-actions/README.md) to run these checks and verify a separately signed rotation report.
+
 ## Build the client
 
 From the client checkout, build the native binaries with Rust and Dart. The scripts use the binaries under `target/release` in this checkout.

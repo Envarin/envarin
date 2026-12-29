@@ -93,6 +93,101 @@ class RotationWorker {
     return active;
   }
 
+  // Observe without advancing the cycle or writing any provider state.
+  Future<Json> reconcile() async {
+    if (state.isEmpty) return {'status': 'uninitialized'};
+    final active = await call('inspect');
+    if (active['status'] != 'active' ||
+        !rotationId(active['version']) ||
+        active['overlap'] != true) {
+      return report('conflict');
+    }
+    if (idle) {
+      if (state['version'] == null) return report('uninitialized');
+      if (active['version'] != state['version'] || active['pending'] == true)
+        return report('conflict');
+      if (phase == 'verified') {
+        final pair = await call('verify');
+        if (!revocationVerified(pair, state['previous'], state['version']))
+          return report('conflict');
+        if (!await adopted()) return report('rollout-incomplete');
+      }
+      final timing = policy.schedule.timing(
+        now(),
+        active['activated'],
+        active['expires'],
+      );
+      return {
+        ...report(
+          state['urgent'] == true || state['failures'] != 0
+              ? 'retry'
+              : timing['status'] == 'current'
+              ? (phase == 'verified' ? 'consistent' : 'awaiting-first-rotation')
+              : timing['status'],
+        ),
+        'schedule': timing,
+      };
+    }
+    if (phase == 'preparing') {
+      return report(
+        active['version'] == state['previous']
+            ? 'resume-preparation'
+            : 'conflict',
+      );
+    }
+    final pair = await call('verify');
+    if (pair['status'] != 'active') return report('conflict');
+    if (pair['previous_status'] == 'active' &&
+        active['version'] == state['previous']) {
+      return report(
+        await adopted() ? 'awaiting-retirement' : 'rollout-incomplete',
+      );
+    }
+    if (phase == 'retiring' && active['version'] == state['version']) {
+      if (pair['previous_status'] == 'draining') return report('draining');
+      if (revocationVerified(pair, state['previous'], state['version']))
+        return report('awaiting-confirmation');
+    }
+    return report('conflict');
+  }
+
+  /// A local operator can resume a failed cycle immediately. Never adopt a
+  /// foreign version, start a new cycle, or reactivate a retired login.
+  Future<Json> recover() async {
+    requireRotation(state.isNotEmpty && !idle);
+    final active = await call('inspect');
+    requireRotation(active['status'] == 'active' && active['overlap'] == true);
+    if (phase == 'preparing') {
+      requireRotation(active['version'] == state['previous']);
+    } else {
+      final pair = await call('verify');
+      requireRotation(pair['status'] == 'active');
+      if (pair['previous_status'] == 'active') {
+        requireRotation(active['version'] == state['previous']);
+        if (phase == 'retiring') {
+          // Retry delivery under the original signed retirement intent.
+          await save(phase);
+          await deploy();
+        }
+      } else {
+        requireRotation(
+          phase == 'retiring' &&
+              active['version'] == state['version'] &&
+              ['draining', 'revoked'].contains(pair['previous_status']),
+        );
+      }
+    }
+    state['next_run'] = 0;
+    await save(phase);
+    return tick();
+  }
+
+  Future<void> deploy() async {
+    for (final instance in policy.instances) {
+      requireRotation((await call('deploy', instance))['accepted'] == true);
+    }
+  }
+
   Future<Json> tick([String? incident]) async {
     if (incident != null)
       requireRotation(rotationId(incident) && doc['emergency'] == true);
@@ -124,6 +219,7 @@ class RotationWorker {
         requireRotation(
           state['version'] == null || active['version'] == state['version'],
         );
+        requireRotation(active['pending'] != true);
         state['version'] = active['version'];
         final due = state['timing']['due'] as int;
         if (now() < due && state['urgent'] != true) {
@@ -149,10 +245,8 @@ class RotationWorker {
         await save('deploying');
       }
       if (phase == 'deploying') {
-        for (final instance in policy.instances) {
-          requireRotation((await call('deploy', instance))['accepted'] == true);
-        }
-        await observe();
+        await deploy();
+        requireRotation(await adopted());
         await save('retiring');
       }
       requireRotation(phase == 'retiring');
@@ -161,7 +255,7 @@ class RotationWorker {
         requireRotation(
           pair['previous_status'] == 'active' && pair['status'] == 'active',
         );
-        await observe();
+        requireRotation(await adopted());
         requireRotation((await call('retire'))['accepted'] == true);
         pair = await call('verify');
       }
@@ -187,13 +281,13 @@ class RotationWorker {
     }
   }
 
-  Future<void> observe() async {
+  Future<bool> adopted() async {
     for (final instance in policy.instances) {
       final observation = await call('observe', instance);
-      requireRotation(
-        observation['healthy'] == true && observation['adopted'] == true,
-      );
+      if (observation['healthy'] != true || observation['adopted'] != true)
+        return false;
     }
+    return true;
   }
 }
 
