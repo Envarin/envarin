@@ -52,6 +52,14 @@ Start the empty three-account lab from a matching Community server checkout with
 
 After provisioning, use the [configuration profile](protocol/configuration-v1.md) in the connected native CLI. Follow `examples/lab/configuration.md` in the matching server checkout. The owner can create a set, define base entries and environment overrides, inspect historical revisions and share an encrypted view with a verified device. A write-only recipient can submit a replacement for owner review. Each edit requires an explicit refresh of shares.
 
+## Share inputs across services
+
+Use [encrypted references](protocol/references-v1.md) to include a shared set or a selected entry in another set. Choose live, pinned or environment-default behavior. The owner client resolves dependencies on save. Use `preview` before a reference change to see the affected set IDs. Follow `examples/lab/references.md` in the matching server checkout.
+
+## Review configuration changes
+
+Use [change control](protocol/change-control.md) to require encrypted commit messages or independent votes before publication. Environment rules also apply to changes propagated from shared sets. The connected CLI supports redacted review, explicit publication and rollback as a new revision. See `examples/lab/changes.md` in the matching server checkout.
+
 ## Deliver and verify a release
 
 Read the [delivery profile](protocol/deployment-v1.md) and follow `examples/lab/deployment.md` in the matching server checkout. The interactive CLI supports private local exports and file comparisons. A dedicated workload can retrieve a release, run a deployment job or compare its local environment and return encrypted evidence. Build the standalone workload CLI first.

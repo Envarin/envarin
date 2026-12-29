@@ -6,6 +6,18 @@ entry SET REV config|secret base|ENV | override SET REV ENTRY base|ENV
 inherit SET REV ENTRY ENV | exclude SET REV ENTRY ENV
 rename SET REV ENTRY | delete-entry SET REV ENTRY
 view SET base|ENV [REV] [--reveal]
+references SET ENV | ref-default SET REV ENV live|pinned
+include SET REV ENV SOURCE MODE [SECRET_IDS_OR_-] [--prefix]
+reference SET REV ENV SOURCE MODE config|secret ENTRY [--alias]
+ref-mode SET REV REF MODE | ref-pin SET REV REF SOURCE SOURCE_REV | unlink SET REV REF
+Prefix a reference change with preview to list affected sets without saving.
+MODE is live, pinned or inherit. Secret IDs are comma-separated. Prefix and alias use hidden prompts.
+policy ENV | policy ENV immediate|commit [SET] | policy ENV approval COUNT [INTERNAL_MIN] [SET]
+reviewer-add INVITE CODE | reviewer-remove INVITE
+changes SET | change SET CHANGE | publish-change SET CHANGE | cancel-change SET CHANGE
+reviews INVITE | review-change INVITE CODE CHANGE
+vote-change INVITE CODE CHANGE RECEIPT approve|reject
+rollback SET REV OLDER_REV
 share SET REV INVITE CODE RIGHTS | grants SET | unshare SET INVITE
 read-set SET INVITE CODE [--reveal]
 propose SET INVITE CODE config|secret ENTRY
@@ -38,7 +50,22 @@ extension Configuration on Administration {
     String Function(String) prompt,
   ) async {
     final reveal = input.last == '--reveal';
-    final words = reveal ? input.sublist(0, input.length - 1) : input;
+    final preview = input.first == 'preview';
+    if (preview &&
+        (input.length < 2 ||
+            ![
+              'include',
+              'reference',
+              'ref-mode',
+              'ref-pin',
+              'ref-default',
+              'unlink',
+            ].contains(input[1])))
+      return _configurationHelp;
+    final words = input.sublist(
+      preview ? 1 : 0,
+      input.length - (reveal ? 1 : 0),
+    );
     if (words.isEmpty ||
         reveal && !['view', 'read-set', 'inspect'].contains(words.first))
       return _configurationHelp;
@@ -89,6 +116,65 @@ extension Configuration on Administration {
       return {'record': record, 'expected': code};
     }
 
+    Future<Json> governance(String action, Json data) => local('governance', {
+      'request': {'action': action, ...data},
+    });
+
+    Future<dynamic> submit(String path, Json head, Json batch) async {
+      try {
+        return await api('PUT', path, batch);
+      } on ApiError catch (e) {
+        if (e.status != 428 || e.details == null) rethrow;
+        final policy = e.details!;
+        final reviewers = <Json>[];
+        for (final row in policy['reviewers']) {
+          reviewers.add({
+            'access': await access(row['invitation'], row['code']),
+            'mandate': row['mandate'],
+          });
+        }
+        stderr.writeln(
+          'The owner and any assigned reviewers can read this message (${reviewers.length} reviewer devices). Omit variable names and values.',
+        );
+        final notes = await governance('write', {
+          'id': _identifier(),
+          'project': head['project'],
+          'set': head['set'],
+          'scope': batch['scope'],
+          'digest': batch['digest'],
+          'stamp': policy['stamp'],
+          'revisions': {
+            for (final entry in (batch['updates'] as Json).entries)
+              entry.key: entry.value['context'][2],
+          },
+          'requirements': policy['requirements'],
+          'message': prompt('Commit message: '),
+          'reviewers': reviewers,
+        });
+        return api('PUT', path, {...batch, 'governance': notes});
+      }
+    }
+
+    Future<List> peers(String set) async =>
+        await api('GET', 'sets/$set/peers') as List;
+
+    Future<dynamic> reference(String set, String rev, Json change) async {
+      final doc = await head(set, expected: rev);
+      if (change['environment'] != null)
+        await environment(doc, change['environment']);
+      final batch = await local('reference', {
+        'head': doc,
+        'peers': await peers(set),
+        'change': change,
+      });
+      if (preview)
+        return {
+          'preview': true,
+          'affected': (batch['updates'] as Map).keys.toList(),
+        };
+      return submit('sets/$set', doc, batch);
+    }
+
     Future<dynamic> edit(String set, String revision, Json change) async {
       final doc = await head(set, expected: revision);
       if (change['environment'] != null)
@@ -97,8 +183,12 @@ extension Configuration on Administration {
         change['name'] = prompt('Entry name: ');
       if (['add', 'replace'].contains(change['action']))
         change['value'] = prompt('New value: ');
-      final packet = await local('edit', {'head': doc, 'change': change});
-      return api('PUT', 'sets/$set', packet);
+      final packet = await local('edit', {
+        'head': doc,
+        'peers': await peers(set),
+        'change': change,
+      });
+      return submit('sets/$set', doc, packet);
     }
 
     Future<Json> deploy(String action, Json request) => local('deploy', {
@@ -106,6 +196,154 @@ extension Configuration on Administration {
     });
 
     switch (words) {
+      case ['policy', final env]:
+        return api('GET', 'changes/policy/$env');
+      case ['policy', final env, final mode, ...final options]:
+        final args = options.toList();
+        final count = mode == 'approval' ? int.parse(args.removeAt(0)) : 0;
+        final minimum =
+            mode == 'approval' &&
+                args.isNotEmpty &&
+                int.tryParse(args.first) != null
+            ? int.parse(args.removeAt(0))
+            : 0;
+        if (args.length > 1) return _configurationHelp;
+        return api('PUT', 'changes/policy/$env', {
+          'mode': mode,
+          'approvals': count,
+          'internal': minimum,
+          'set': args.firstOrNull,
+        });
+      case ['reviewer-add', final invite, final code]:
+        final proof = await governance('nominate', {
+          'access': await access(invite, code),
+        });
+        return api('PUT', 'changes/reviewers/$invite', proof);
+      case ['reviewer-remove', final invite]:
+        return api('DELETE', 'changes/reviewers/$invite');
+      case ['changes', final set]:
+        return api('GET', 'changes/sets/$set');
+      case ['reviews', final invite]:
+        return api('GET', 'changes/reviews/$invite');
+      case ['publish-change', final set, final id]:
+        return api('POST', 'sets/$set/changes/$id/publish');
+      case ['cancel-change', final set, final id]:
+        return api('DELETE', 'changes/sets/$set/$id');
+      case ['change', final set, final id]:
+        final data = await api('GET', 'changes/sets/$set/$id') as Json;
+        final info = await governance('inspect', {
+          'id': id,
+          'packet': data.remove('packet'),
+        });
+        return {...data, ...info};
+      case [final action, final invite, final code, final id, ...final options]
+          when (action == 'review-change' && options.isEmpty) ||
+              (action == 'vote-change' && options.length == 2):
+        final path = 'changes/reviews/$invite/$id';
+        final data = await api('GET', path) as Json;
+        final proof = await governance('inspect', {
+          'id': id,
+          'packet': data.remove('packet'),
+          'access': await access(invite, code),
+          'expected': options.firstOrNull,
+          'decision': options.lastOrNull,
+        });
+        if (options.isEmpty) return {...data, ...proof};
+        return api('POST', '$path/${options.last}', proof);
+      case ['rollback', final set, final rev, final older]:
+        final doc = await head(set, expected: rev);
+        final batch = await local('restore', {
+          'head': doc,
+          'peers': await peers(set),
+          'snapshot': await head(set, historical: older),
+        });
+        return submit('sets/$set', doc, batch);
+      case ['references', final set, final env]:
+        final doc = await head(set);
+        await environment(doc, env);
+        return local('references', {
+          'head': doc,
+          'peers': await peers(set),
+          'environment': env,
+        });
+      case ['ref-default', final set, final rev, final env, final mode]:
+        return reference(set, rev, {
+          'action': 'default',
+          'environment': env,
+          'mode': mode,
+        });
+      case [
+            'include',
+            final set,
+            final rev,
+            final env,
+            final source,
+            final mode,
+            ...final options,
+          ]
+          when options.length <= 1 ||
+              (options.length == 2 && options.last == '--prefix'):
+        final prefix = options.lastOrNull == '--prefix';
+        final ids = options.firstOrNull;
+        return reference(set, rev, {
+          'action': 'link',
+          'environment': env,
+          'source': source,
+          'mode': mode,
+          'selection': {
+            'type': 'set',
+            'prefix': prefix ? prompt('Name prefix: ') : '',
+            'secrets': ids == null || ids == '-' || ids == '--prefix'
+                ? []
+                : ids.split(','),
+          },
+        });
+      case [
+            'reference',
+            final set,
+            final rev,
+            final env,
+            final source,
+            final mode,
+            final kind,
+            final entry,
+            ...final options,
+          ]
+          when options.isEmpty ||
+              (options.length == 1 && options.first == '--alias'):
+        return reference(set, rev, {
+          'action': 'link',
+          'environment': env,
+          'source': source,
+          'mode': mode,
+          'selection': {
+            'type': 'entry',
+            'entry': entry,
+            'kind': kind,
+            'alias': options.isEmpty ? null : prompt('Entry alias: '),
+          },
+        });
+      case ['ref-mode', final set, final rev, final id, final mode]:
+        return reference(set, rev, {
+          'action': 'mode',
+          'reference': id,
+          'mode': mode,
+        });
+      case [
+        'ref-pin',
+        final set,
+        final rev,
+        final id,
+        final source,
+        final version,
+      ]:
+        return reference(set, rev, {
+          'action': 'pin',
+          'reference': id,
+          'snapshot': await head(source, historical: version),
+        });
+      case ['unlink', final set, final rev, final id]:
+        return reference(set, rev, {'action': 'remove', 'reference': id});
       case [final action, final set, final rev, ...final args]
           when (['export', 'verify-file'].contains(action) &&
                   args.length == 3) ||
@@ -352,12 +590,13 @@ extension Configuration on Administration {
           'head': doc,
           'view': evidence['view'],
           'proposal': evidence['proposal'],
+          'peers': apply ? await peers(set) : [],
           'id': id,
           'apply': apply,
           'reveal': reveal,
         });
         if (!apply) return result;
-        return api('PUT', path, result);
+        return submit(path, doc, result);
       default:
         return '$_help\n$_configurationHelp';
     }

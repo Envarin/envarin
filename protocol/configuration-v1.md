@@ -28,6 +28,8 @@ Inheritance follows subsequent base changes. The owner sees unset and excluded e
 
 A writer without read access needs the entry ID from the owner. Its view contains no entries. Each proposal encrypts an ID and a new value directly to the owner. The owner vault checks the signed permission, entry kind, environment binding and revision before producing a revision. The server cannot validate encrypted contents. Only the owner can change the base, add or delete entries, rename them or choose inheritance. Secret values are masked in CLI output until explicitly revealed. Masking is a display preference for an authorized reader.
 
+The [reference profile](references-v1.md) describes how owner edits and proposal approvals update multiple encrypted heads together.
+
 ## Wire profile
 
 Use the [wire conventions](wire.md) for compact JSON and padded standard Base64. V is `envarin.poc/config-v1`. Every packet has `context`, `envelope` and `signature`. All context elements are strings. UUIDs are lowercase canonical text, revisions are decimal starting at 1. C is the independently verified project-v1 code binding the exact project, environment, owner device, invitation, participant and recipient device. Both clients recheck the project verification, approval and provisioning signatures.

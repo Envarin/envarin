@@ -1,6 +1,8 @@
 //! Owner revisions and least-privilege recipient views are independently
 //! encrypted. A replacement proposal only contains a newly supplied value.
 mod deployment;
+mod governance;
+mod references;
 use super::{Holder, Record, VERSION as PROJECT};
 use crate::scenario::{PublicKeys, Signatures, check_both};
 use crate::{Error, Result, primitives::*};
@@ -110,7 +112,13 @@ struct Entry {
 #[derive(Serialize, Deserialize)]
 struct Document {
     title: String,
+    // Previous clients must fail closed instead of silently omitting imports.
+    #[serde(rename = "local", alias = "entries")]
     entries: BTreeMap<String, Entry>,
+    #[serde(default)]
+    links: BTreeMap<String, references::Link>,
+    #[serde(default)]
+    defaults: BTreeMap<String, references::Mode>,
 }
 
 #[derive(Deserialize)]
@@ -151,14 +159,7 @@ impl Document {
         )?;
         let mut names = std::collections::BTreeSet::new();
         for entry in self.entries.values() {
-            ensure(
-                names.insert(&entry.name)
-                    && !entry.name.is_empty()
-                    && entry.name.len() <= 128
-                    && entry.name.bytes().enumerate().all(|(i, b)| {
-                        b == b'_' || b.is_ascii_alphabetic() || (i > 0 && b.is_ascii_digit())
-                    }),
-            )?;
+            ensure(names.insert(&entry.name) && references::valid_name(&entry.name))?;
         }
         Ok(())
     }
@@ -248,6 +249,7 @@ impl Document {
             }
             entries.push(item);
         }
+        self.append_imports(env, rights, &mut entries);
         if rights.is_some() {
             json!({"entries":entries})
         } else {
@@ -417,6 +419,14 @@ struct Replacement {
 #[derive(Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 enum Command {
+    Governance {
+        request: Box<governance::Request>,
+    },
+    Restore {
+        head: Head,
+        peers: Vec<Head>,
+        snapshot: Box<Head>,
+    },
     Deploy {
         request: Box<deployment::Deployment>,
     },
@@ -431,8 +441,19 @@ enum Command {
         set: String,
         title: String,
     },
+    References {
+        head: Head,
+        peers: Vec<Head>,
+        environment: String,
+    },
+    Reference {
+        head: Head,
+        peers: Vec<Head>,
+        change: references::Change,
+    },
     Edit {
         head: Head,
+        peers: Vec<Head>,
         change: Edit,
     },
     Show {
@@ -463,6 +484,7 @@ enum Command {
     },
     Review {
         head: Head,
+        peers: Vec<Head>,
         access: Box<Access>,
         view: Packet,
         proposal: Packet,
@@ -478,6 +500,12 @@ pub(super) fn execute(operation: &Value, h: &Holder, root: &PublicKeys) -> Resul
 impl Command {
     fn execute(self, h: &Holder, root: &PublicKeys) -> Result<Value> {
         match self {
+            Self::Governance { request } => request.execute(h, root),
+            Self::Restore {
+                head,
+                peers,
+                snapshot,
+            } => references::Graph::open(h, head, peers)?.restore(h, *snapshot),
             Self::Deploy { request } => request.execute(h),
             Self::Export {
                 access,
@@ -507,14 +535,26 @@ impl Command {
                 "edit",
                 &Document {
                     title,
+                    defaults: BTreeMap::new(),
+                    links: BTreeMap::new(),
                     entries: BTreeMap::new(),
                 },
             ),
-            Self::Edit { head, change } => {
-                let mut doc = head.open(h)?;
-                doc.edit(change)?;
-                head.next(h, &doc, "edit")
-            }
+            Self::References {
+                head,
+                peers,
+                environment,
+            } => references::Graph::open(h, head, peers)?.list(&environment),
+            Self::Reference {
+                head,
+                peers,
+                change,
+            } => references::Graph::open(h, head, peers)?.update(h, change),
+            Self::Edit {
+                head,
+                peers,
+                change,
+            } => references::Graph::open(h, head, peers)?.edit(h, change, "edit"),
             Self::Show {
                 head,
                 environment,
@@ -590,6 +630,7 @@ impl Command {
             }
             Self::Review {
                 head,
+                peers,
                 access,
                 view,
                 proposal,
@@ -624,12 +665,15 @@ impl Command {
                     }
                     return Ok(result);
                 }
-                doc.edit(Edit::Replace {
-                    entry: change.entry,
-                    environment: access.record.binding[1].clone(),
-                    value: change.value,
-                })?;
-                head.next(h, &doc, &id)
+                references::Graph::open(h, head, peers)?.edit(
+                    h,
+                    Edit::Replace {
+                        entry: change.entry,
+                        environment: access.record.binding[1].clone(),
+                        value: change.value,
+                    },
+                    &id,
+                )
             }
         }
     }
@@ -649,6 +693,8 @@ mod tests {
         };
         Document {
             title: "owner only".into(),
+            defaults: BTreeMap::new(),
+            links: BTreeMap::new(),
             entries: BTreeMap::from([
                 ("a".into(), entry("HOST", Kind::Config)),
                 ("b".into(), entry("TOKEN", Kind::Secret)),

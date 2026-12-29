@@ -42,7 +42,8 @@ void _trusted(Uri uri) {
 
 class ApiError implements Exception {
   final int status;
-  ApiError(this.status);
+  final Json? details;
+  ApiError(this.status, [this.details]);
 }
 
 /// Native public client. The API validates the access token. No ID token is
@@ -161,6 +162,7 @@ class Connection {
     }
     final res = await req.close().timeout(const Duration(seconds: 15));
     final text = await utf8.decoder.bind(res).join();
+    if (res.statusCode == 428) throw ApiError(428, jsonDecode(text) as Json);
     if (res.statusCode ~/ 100 != 2) throw ApiError(res.statusCode);
     return text.isEmpty ? null : jsonDecode(text);
   }
