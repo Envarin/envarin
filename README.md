@@ -70,7 +70,7 @@ The [Quarkus extension](integrations/quarkus/README.md) generates a repository c
 
 ## Witness audit history independently
 
-Use the [audit guide](protocol/audit-v1.md) to run a dedicated customer observer, retain signed project history, compare checkpoints offline and require a fresh independent view before validation. See [retention and legal holds](protocol/audit-retention.md) for owner authorization and offline archive checks. The [backup protocol](protocol/backup-v1.md) covers encrypted database recovery and independent rollback checks.
+Use the [audit guide](protocol/audit-v1.md) to run a dedicated customer observer, retain signed project history, compare checkpoints offline and require a fresh independent view before validation. See [retention and legal holds](protocol/audit-retention.md) for owner authorization and offline archive checks. The [backup protocol](protocol/backup-v1.md) covers encrypted database recovery and independent rollback checks. [Threshold recovery](protocol/backup-v2.md) supports separate administrators, scheduled capture and isolated exercises.
 
 ## Run the customer-operated Agent
 

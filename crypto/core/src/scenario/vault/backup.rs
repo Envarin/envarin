@@ -1,6 +1,7 @@
 //! Separate bounded binary pipe for customer-operated recovery. No database
 //! credentials or configuration keys are part of the backup device protocol.
 use super::*;
+mod threshold;
 
 const DOMAIN: &str = "envarin.poc/backup-v1";
 const CLEAR_LIMIT: u64 = 32 * 1024 * 1024;
@@ -91,6 +92,9 @@ pub fn run(args: &[String], input: &mut impl BufRead, output: &mut impl Write) -
     if !audit::uuid(deployment) || !(parent == "initial" || audit::hex(parent)) {
         return Err(Error::Invalid);
     }
+    if matches!(op.as_str(), "v2-verify" | "v2-expire") && rest.is_empty() {
+        return threshold::run(args, None, input, output);
+    }
     if op == "verify" && rest.is_empty() {
         Package::verify(&read_payload(input, SEALED_LIMIT)?, deployment, parent, pin)?;
         return Ok(());
@@ -110,6 +114,9 @@ pub fn run(args: &[String], input: &mut impl BufRead, output: &mut impl Write) -
         || fingerprint(&(h.0.public(), h.1.public()))? != *pin
     {
         return Err(Error::Denied);
+    }
+    if op.starts_with("v2-") {
+        return threshold::run(args, Some(&h), input, output);
     }
     match op.as_str() {
         "seal" => io(output.write_all(&Package::seal(

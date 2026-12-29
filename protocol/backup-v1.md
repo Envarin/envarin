@@ -2,6 +2,8 @@
 
 The native device protects a PostgreSQL recovery chain. The matching server checkout contains the operator guide in `recovery/README.md` and the runnable lab in `examples/lab/recovery_drill.py`. This experimental profile is for synthetic deployments. It operates independently of the running Quarkus API and Keycloak.
 
+For multiple administrators and scheduled captures see [threshold recovery](backup-v2.md).
+
 ## Establish a recovery identity
 
 Use a dedicated offline-capable recovery host. Build the device, then create a fresh, separate member vault. Never use a configuration owner, audit witness or deployment vault for this purpose.
