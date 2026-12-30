@@ -52,9 +52,21 @@ Choose a concrete environment under **Configuration → Sharing policy**. Use **
 
 **Review** withholds the affected entries without blocking other reads. Export is blocked while any entries are withheld. A rename is held for review. Pending items stay withheld across later edits. Explicitly sharing the revision approves **all** current entries covered by the newly selected rights. Use **Pin this revision** for a fixed snapshot. Once superseded it supports reads only.
 
-An owner can opt into [unattended redistribution](../../protocol/agent-v1.md#unattended-grant-redistribution) for an individual share. Enroll a dedicated Agent through the CLI first. In **Manage shares**, select the intended Agent by client and binding ID when sharing. Pinning disables delegation. Selecting no Agent uses owner delivery. After a policy change or a new secret review, select the binding again to resume Agent delivery.
+An owner can opt into [unattended redistribution](../../protocol/agent-v1.md#unattended-grant-redistribution) for an individual share. First enroll a dedicated [redistribution Agent](#manage-customer-operated-agents). In **Manage shares**, select the intended Agent by client and binding ID when sharing. Pinning disables delegation. Selecting no Agent uses owner delivery. After a policy change or a new secret review, select the binding again to resume Agent delivery.
 
-Publishing from the updated CLI or connected workspace triggers delivery on the owner device after publication. A failed delivery leaves that grant stale. Use **Retry delivery** after one missed revision or explicitly review and refresh a longer gap. Pre-upgrade grants remain manual until explicitly replaced. Use the matching server and migration V19. See the [distribution protocol](../../protocol/configuration-v1.md#managed-distribution).
+Publishing from the updated CLI or connected workspace triggers delivery on the owner device after publication. A failed delivery leaves that grant stale. Use **Retry delivery** after one missed revision or explicitly review and refresh a longer gap. Pre-upgrade grants remain manual until explicitly replaced. Use the matching server with migrations through V20. See the [distribution protocol](../../protocol/configuration-v1.md#managed-distribution).
+
+### Manage customer-operated Agents
+
+Use the connected desktop or web app with the project owner's relationship and device. Open a project, choose **Agents**, then select a set and a specific environment. Base configuration has no Agents.
+
+1. Have the operator [provision a dedicated Keycloak service account and generate a public contact](../../protocol/agent-v1.md#build-and-enroll) on the customer host. Keep private keys, passwords and client secrets there.
+2. Choose **Enroll Agent**, select a capability and review the data it exposes. Enter the client ID and service account subject, choose the public file and supply the pin verified independently with the operator. CI authorization also requires a distinct CI identity. For rotation, select the matching local policy file. The app checks its scope and binds its digest without running provider commands.
+3. Submit the change with any required message. Enrollment and revocation follow the set's approval policy. For a pending change, finish [review and publication](../../protocol/change-control.md) in the CLI and refresh. Each binding lasts 30 days from preparation.
+4. Open **Setup details**. Give the operator the public assignment and independently confirm the owner pin and current revision digest. The operator [initializes trust](../../protocol/agent-v1.md#initialize-local-trust-once) and starts the matching Agent in watch mode. Enrollment alone does not start a process.
+5. For redistribution, use **Delegate access** to select a provisioned recipient, verify their device and confirm the rights for this set. Only explicitly delegated shares renew. Pinned snapshots cannot be delegated. Use **Recipient access** for secret review, policy renewal and individual withdrawal.
+6. Monitor the last signed check-in, expiry and mode-specific results. The active page checks every 30 seconds. **Overdue** means the last verified check-in is older than two minutes. A new revision waits for its own check-in. Validation, queued deliveries and rotation progress are independent of connectivity.
+7. **Revoke** removes the specific binding on publication and prevents further work. Review existing shares separately. Stop the process and disable a retired service account on the customer side. Previously disclosed data cannot be recalled.
 
 ### Existing test installation
 

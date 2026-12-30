@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'package:envarin_crypto/rotation_manifest.dart';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
@@ -242,34 +243,7 @@ class AgentRotationPolicy {
   AgentRotationPolicy(this.doc)
     : schedule = RotationSchedule(doc),
       instances = (doc['instances'] as List).cast<String>() {
-    requireRotation(
-      doc.keys.every(
-            {
-              ..._timing,
-              'project',
-              'set',
-              'environment',
-              'entry',
-              'binding',
-              'provider',
-              'rollout',
-              'instances',
-              'emergency',
-            }.contains,
-          ) &&
-          [
-            'project',
-            'set',
-            'environment',
-            'binding',
-          ].every((key) => rotationId(doc[key])) &&
-          RegExp(r'^[0-9a-f]{32}$').hasMatch(doc['entry']) &&
-          doc['emergency'] is bool &&
-          instances.isNotEmpty &&
-          instances.length <= 32 &&
-          instances.every(rotationId) &&
-          instances.toSet().length == instances.length,
-    );
+    requireRotation(validRotationManifest(doc));
     _command(doc['provider']);
     _command(doc['rollout']);
   }

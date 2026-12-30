@@ -286,6 +286,7 @@ Future<void> exerciseSharing(
       active,
       code,
     );
+    await exerciseAgent(owner, recipient, project, env, outgoing, active, code);
     await owner.revokeAccess(outgoing);
     await denied(recipient.received(active), 403);
     await denied(recipient.readShared(active, shared), 403);
@@ -410,4 +411,93 @@ Future<void> exerciseDistribution(
   );
   await owner.unshare(set, outgoing);
   await denied(recipient.readShared(active, fixed), 403);
+}
+
+Future<void> exerciseAgent(
+  ConnectedWorkspace owner,
+  ConnectedWorkspace recipient,
+  String project,
+  String env,
+  Json outgoing,
+  Json active,
+  String code,
+) async {
+  stdout.writeln('AGENT');
+  final key = jsonDecode(stdin.readLineSync()!);
+  final principal = agentPrincipal(
+    'lab-agent',
+    '00000000-0000-4000-8000-000000000007',
+    key['pin'],
+    jsonEncode(key['contact']),
+  );
+  final set = await owner.createSet(project, 'Agent fixture');
+  Future<Json> current() => owner.head(project, set);
+  final first = await current();
+  final added = await owner.enrollAgent(
+    first,
+    env,
+    'redistribute',
+    principal,
+    'Enroll delivery worker',
+  );
+  final binding = added['binding'];
+  await denied(owner.removeAgent(first, binding, ''), 409);
+  final published = await current();
+  final overview = await owner.agentOverview(published, env);
+  final worker = overview['agents'].single;
+  check(
+    worker['eligible'] == true &&
+        worker['id'] == binding &&
+        worker['seen'] == null &&
+        worker['pin'] == key['pin'],
+  );
+  await denied(
+    recipient.api.request(
+      'GET',
+      '/v1/agents/sets/$set/environments/$env/health',
+      relationship: recipient.relationship,
+    ),
+    403,
+  );
+  await owner.share(
+    outgoing,
+    set,
+    published['revision'],
+    {'config.read'},
+    code,
+    binding: binding,
+  );
+  await owner.edit(published, {
+    'action': 'add',
+    'kind': 'config',
+    'name': 'AGENT_TIMEOUT',
+    'value': '60',
+    'environment': env,
+  }, '');
+  stdout.writeln(
+    jsonEncode({
+      'set': set,
+      'environment': env,
+      'binding': binding,
+      'owner': overview['owner'],
+      'revision': published['revision'],
+      'anchor': overview['anchor'],
+    }),
+  );
+  check(stdin.readLineSync() == 'DELIVERED');
+  final after = await current();
+  final agent = (await owner.agentOverview(after, env))['agents'].single;
+  check(agent['seen'] is int && agent['shares'].single['stale'] == false);
+  final grant = (await recipient.received(
+    active,
+  )).singleWhere((g) => g['set_id'] == set);
+  check(
+    (await recipient.readShared(active, grant))['entries'].single['value'] ==
+        '60',
+  );
+  await owner.removeAgent(after, binding, 'End delivery');
+  check((await owner.agentOverview(await current(), env))['agents'].isEmpty);
+  await denied(recipient.readShared(active, grant), 409);
+  stdout.writeln('REVOKED');
+  check(stdin.readLineSync() == 'STOPPED');
 }

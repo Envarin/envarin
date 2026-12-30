@@ -1,4 +1,6 @@
 import 'dart:async';
+import 'dart:convert';
+import 'package:file_selector/file_selector.dart';
 import 'package:envarin_crypto/account.dart';
 import 'package:envarin_crypto/distribution.dart';
 import 'package:flutter/material.dart';
@@ -14,11 +16,14 @@ import 'forms.dart';
 
 part 'sharing.dart';
 part 'policy.dart';
+part 'agents.dart';
+part 'agent_forms.dart';
 
 enum PageId {
   identities('Relationships', LucideIcons.contact),
   projects('Projects', LucideIcons.box),
   config('Configuration', LucideIcons.slidersHorizontal),
+  agents('Agents', LucideIcons.server),
   sharing('Recipient access', LucideIcons.share2),
   devices('Devices', LucideIcons.laptop),
   members('Members', LucideIcons.users);
@@ -48,7 +53,9 @@ class _ConnectedState extends State<ConnectedScreen>
   String? problem, notice;
   List<Json> rows = [], invites = [], envs = [], sets = [];
   bool busy = false;
-  Timer? expiry, mask;
+  Timer? expiry, mask, agentTimer;
+  Json? roster;
+  DateTime? agentsChecked;
   String? visible, plain;
   int generation = 0, focusVersion = 0;
 
@@ -56,6 +63,17 @@ class _ConnectedState extends State<ConnectedScreen>
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    agentTimer = Timer.periodic(const Duration(seconds: 30), (_) {
+      if (page == PageId.agents &&
+          env != 'base' &&
+          session != null &&
+          !busy &&
+          mounted &&
+          WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed &&
+          ModalRoute.of(context)?.isCurrent == true) {
+        run(pollAgents, automatic: true);
+      }
+    });
     run(() => login(true));
   }
 
@@ -66,6 +84,7 @@ class _ConnectedState extends State<ConnectedScreen>
     expiry?.cancel();
     mask?.cancel();
     session?.close();
+    agentTimer?.cancel();
     search.dispose();
     super.dispose();
   }
@@ -90,6 +109,8 @@ class _ConnectedState extends State<ConnectedScreen>
 
   void clear() {
     hide();
+    roster = null;
+    agentsChecked = null;
     doc = null;
     view = null;
     selectedInvite = null;
@@ -123,14 +144,17 @@ class _ConnectedState extends State<ConnectedScreen>
     });
   }
 
-  Future<void> run(Future<void> Function() task) async {
+  Future<void> run(
+    Future<void> Function() task, {
+    bool automatic = false,
+  }) async {
     if (busy || !mounted) return;
     final version = generation;
     hide();
     setState(() {
       busy = true;
       problem = null;
-      notice = null;
+      if (!automatic) notice = null;
     });
     try {
       await task();
@@ -159,6 +183,8 @@ class _ConnectedState extends State<ConnectedScreen>
           'This share has changed. Refresh Recipient access and check the latest revision.',
         409 =>
           'The server state changed. Refresh before making another change.',
+        462 =>
+          'Could not change this binding. Check the key pin, duplicate service accounts, mode and rotation policy.',
         460 =>
           'Device verification failed. Check the original code and the selected relationship. No access was granted.',
         422 =>
@@ -192,6 +218,11 @@ class _ConnectedState extends State<ConnectedScreen>
   }
 
   Future<void> load(PageId next) async {
+    final preserve =
+        [PageId.config, PageId.agents].contains(page) &&
+        [PageId.config, PageId.agents].contains(next);
+    final selected = preserve ? (doc?['set'] as String?) : null;
+    final environment = preserve ? env : null;
     clear();
     page = next;
     switch (page) {
@@ -210,8 +241,9 @@ class _ConnectedState extends State<ConnectedScreen>
         rows = await ws.devices();
       case PageId.members:
         rows = await ws.members();
+      case PageId.agents:
       case PageId.config:
-        await loadConfig();
+        await loadConfig(set: selected, environment: environment);
     }
   }
 
@@ -219,6 +251,8 @@ class _ConnectedState extends State<ConnectedScreen>
     final pid = project!['id'] as String;
     final previous = set ?? doc?['set'];
     final target = environment ?? env;
+    roster = null;
+    agentsChecked = null;
     doc = null;
     view = null;
     query = '';
@@ -246,9 +280,16 @@ class _ConnectedState extends State<ConnectedScreen>
     }
     doc = head;
     view = data;
+    if (page == PageId.agents && env != 'base') {
+      final current = await ws.agentOverview(head, env);
+      if (!mounted || session == null || doc != head) return;
+      roster = current;
+      agentsChecked = DateTime.now();
+    }
   }
 
-  Future<void> refresh() => page == PageId.config ? loadConfig() : load(page);
+  Future<void> refresh() =>
+      [PageId.config, PageId.agents].contains(page) ? loadConfig() : load(page);
   String get scope => env == 'base'
       ? 'Base configuration'
       : envs.firstWhere((e) => e['id'] == env)['name'];
@@ -573,6 +614,13 @@ class _ConnectedState extends State<ConnectedScreen>
                                       () => run(invite),
                                       primary: true,
                                     ),
+                                  if (page == PageId.agents && roster != null)
+                                    action(
+                                      LucideIcons.plus,
+                                      'Enroll Agent',
+                                      () => run(enrollAgent),
+                                      primary: true,
+                                    ),
                                   if (page == PageId.config && view != null)
                                     action(
                                       LucideIcons.plus,
@@ -585,6 +633,8 @@ class _ConnectedState extends State<ConnectedScreen>
                               const SizedBox(height: 20),
                               if (page == PageId.sharing)
                                 ...sharing()
+                              else if (page == PageId.agents)
+                                ...agentsPage()
                               else if (page == PageId.config)
                                 ...configuration()
                               else
@@ -639,7 +689,8 @@ class _ConnectedState extends State<ConnectedScreen>
             for (final item in PageId.values)
               if (item == PageId.identities ||
                   ws.membership != null &&
-                      (item != PageId.config || project != null) &&
+                      (![PageId.config, PageId.agents].contains(item) ||
+                          project != null && ws.membership!['owner'] == true) &&
                       (![PageId.members, PageId.projects].contains(item) ||
                           ws.membership!['owner'] == true))
                 ListTile(

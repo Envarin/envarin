@@ -1,9 +1,13 @@
 import 'dart:math';
+import 'dart:convert';
+import 'package:crypto/crypto.dart';
+import 'package:envarin_crypto/rotation_manifest.dart';
 import 'package:envarin_crypto/distribution.dart';
 import 'package:envarin_crypto/account.dart';
 import 'auth.dart';
 
 part 'access.dart';
+part 'agent_workspace.dart';
 
 String _identifier() {
   final random = Random.secure();
@@ -234,6 +238,15 @@ class ConnectedWorkspace {
       'peers': peers,
       'change': change,
     });
+    return _publishBatch(set, project, batch, message);
+  }
+
+  Future<Json> _publishBatch(
+    String set,
+    String project,
+    Json batch,
+    String message,
+  ) async {
     // Validation diagnostics can contain local fields. Only signed batches go on the wire.
     if (batch['status'] == 'blocked' ||
         batch['updates'] is! Map ||

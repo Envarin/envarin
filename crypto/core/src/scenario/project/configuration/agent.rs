@@ -150,6 +150,13 @@ pub(super) enum Request {
     List {
         head: Head,
     },
+    Heartbeat {
+        head: Head,
+        environment: String,
+        id: String,
+        input: String,
+        packet: Packet,
+    },
     Inspect {
         head: Head,
         environment: String,
@@ -213,9 +220,37 @@ impl Request {
                 Ok(
                     json!({"revision":head.revision,"anchor":head.packet.digest()?,"owner":pin(h)?,"agents":doc.agents.iter().map(|(id,b)|json!({
                     "id":id,"environment":b.environment,"client":b.instance.client,"mode":b.mode(),"expires":b.expires,
+                    "pin":b.instance.expected,"subject":b.instance.subject,"rotation":b.rotation.as_ref().map(|r|&r.binding),
+                    "pipeline_pin":b.pipeline.as_ref().map(|p|&p.expected),
                     "pipeline":b.pipeline.as_ref().map(|p|&p.client),
                 })).collect::<Vec<_>>()}),
                 )
+            }
+            Self::Heartbeat {
+                head,
+                environment,
+                id,
+                input,
+                packet,
+            } => {
+                let doc = head.open(h)?;
+                let b = doc.agents.get(&id).ok_or(Error::Denied)?;
+                ensure(b.environment == environment)?;
+                packet.check(&b.instance.key.signing, "agent-heartbeat")?;
+                let c = &packet.context;
+                ensure(
+                    c.len() == 8
+                        && c[0] == head.project
+                        && c[1] == head.set
+                        && c[2] == head.revision.to_string()
+                        && c[3] == environment
+                        && c[4] == id
+                        && c[5] == input
+                        && c[6] == head.packet.digest()?,
+                )?;
+                let issued = c[7].parse::<u64>().map_err(|_| Error::Invalid)?;
+                ensure(issued <= now()? + 60 && issued < b.expires)?;
+                Ok(json!({"issued":issued}))
             }
             Self::Inspect {
                 head,
@@ -698,6 +733,46 @@ mod tests {
             "rows":[{"name":"VISIBLE","kind":"secret","value":"scoped"}]})
         );
         assert!(input.open::<Value>(&ci, "agent-input").is_err());
+        let issued = now()?;
+        let pulse = |signer: &Holder, time: u64, revision: &str, digest: String| {
+            let packet = Packet::seal(
+                signer,
+                &owner.1.public(),
+                "agent-heartbeat",
+                vec![
+                    head.project.clone(),
+                    head.set.clone(),
+                    revision.into(),
+                    "prod".into(),
+                    "binding".into(),
+                    digest,
+                    head.packet.digest()?,
+                    time.to_string(),
+                ],
+                &(),
+            )?;
+            Request::Heartbeat {
+                head: Head {
+                    project: head.project.clone(),
+                    set: head.set.clone(),
+                    revision: head.revision,
+                    packet: head.packet.clone(),
+                },
+                environment: "prod".into(),
+                id: "binding".into(),
+                input: input.digest()?,
+                packet,
+            }
+            .execute(&owner)
+        };
+        assert_eq!(
+            pulse(&agent, issued, "1", input.digest()?)?["issued"],
+            issued
+        );
+        assert!(pulse(&ci, issued, "1", input.digest()?).is_err());
+        assert!(pulse(&agent, issued + DAY, "1", input.digest()?).is_err());
+        assert!(pulse(&agent, issued, "2", input.digest()?).is_err());
+        assert!(pulse(&agent, issued, "1", "other".into()).is_err());
         let prior = |age: u64, digest: String| {
             Packet::seal(
                 &agent,

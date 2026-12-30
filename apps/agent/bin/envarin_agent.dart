@@ -112,6 +112,19 @@ Future<(bool, int)> check(
       if (progress['advanced'] != rev) throw const Rejected();
       outcome = await local(args, password, task: task);
     }
+    // Reporting liveness is independent of CI, rotation and grant delivery.
+    // A telemetry interruption must not stop scheduled work.
+    try {
+      final ack = await connection.request(
+        'POST',
+        '$path/heartbeat',
+        data: outcome.remove('heartbeat'),
+      );
+      if (ack['receipt'] != outcome.remove('heartbeat_digest'))
+        throw const Rejected();
+    } catch (_) {
+      stderr.writeln('Agent check-in unavailable. Continuing assigned work.');
+    }
     if (mode == 'redistribute') {
       final queue =
           await connection.request('GET', '$path/redistribution') as List;

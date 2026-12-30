@@ -5,6 +5,8 @@ import 'package:envarin_crypto/account.dart';
 import 'package:envarin_crypto/distribution.dart';
 import 'package:envarin_lab/connected/auth.dart';
 import 'package:envarin_lab/connected/forms.dart';
+import 'package:envarin_lab/connected/workspace.dart';
+import 'package:crypto/crypto.dart';
 import 'package:envarin_lab/connected/screen.dart';
 import 'package:envarin_lab/style.dart';
 import 'package:flutter/material.dart';
@@ -13,6 +15,201 @@ import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 
 void main() {
+  const subject = '00000000-0000-4000-8000-000000000007';
+  String bytes(int n) => base64.encode(List.filled(n, 3));
+  final signing = {'ed25519': bytes(32), 'ml_dsa_65': bytes(1952)};
+  final key = jsonEncode({'signing': signing, 'encryption': bytes(1216)});
+  final pin = base64.encode(
+    sha256.convert(utf8.encode(jsonEncode([signing, bytes(1216)]))).bytes,
+  );
+  test('public file, pin and rotation scope are checked before enrollment', () {
+    expect(agentPrincipal('worker', subject, pin, key)['expected'], pin);
+    expect(
+      () => agentPrincipal('worker', subject, bytes(32), key),
+      throwsA(isA<Failure>()),
+    );
+    expect(
+      () => agentPrincipal(
+        'worker',
+        subject,
+        pin,
+        jsonEncode({...jsonDecode(key) as Json, 'root': 'private'}),
+      ),
+      throwsFormatException,
+    );
+    final manifest = jsonEncode({
+      'project': subject,
+      'set': subject,
+      'environment': subject,
+      'binding': subject,
+      'entry': 'a' * 32,
+      'provider': ['/provider'],
+      'rollout': ['/rollout'],
+      'instances': [subject],
+      'max_age_seconds': 60,
+      'emergency': true,
+    });
+    final scope = rotationScope(manifest, subject, subject, subject);
+    expect(scope.keys, unorderedEquals(['policy', 'entry', 'binding']));
+    expect(
+      scope['policy'],
+      base64.encode(sha256.convert(utf8.encode(manifest)).bytes),
+    );
+    expect(
+      () => rotationScope(manifest, subject, subject, 'other'),
+      throwsFormatException,
+    );
+  });
+
+  test('health requires eligibility and a recent verified check-in', () {
+    final now = DateTime.fromMillisecondsSinceEpoch(1000000);
+    final row = <String, dynamic>{'eligible': true, 'expires': 1100};
+    expect(agentSignal(row, now), 'Awaiting check-in');
+    row['seen'] = 880;
+    expect(agentSignal(row, now), 'Checked in');
+    row['seen'] = 879;
+    expect(agentSignal(row, now), 'Overdue');
+    expect(agentSignal({...row, 'eligible': false}, now), 'Blocked');
+    expect(agentSignal({...row, 'expires': 1000}, now), 'Expired');
+    expect(agentSignal({...row, 'invalid': true}, now), 'Unverified');
+  });
+
+  testWidgets(
+    'Agent panel handles narrow widths and revocation without changing the share',
+    (tester) async {
+      tester.view.physicalSize = const Size(360, 780);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      final row = <String, dynamic>{
+        'id': subject,
+        'client': 'delivery-worker',
+        'mode': 'redistribute',
+        'eligible': true,
+        'expires': 2100000000,
+        'shares': [
+          {'active': true, 'stale': true},
+          {'pending': true},
+        ],
+      };
+      String? decision;
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: theme(),
+          home: Scaffold(
+            body: Builder(
+              builder: (ctx) => SingleChildScrollView(
+                child: AgentCard(
+                  agent: row,
+                  now: DateTime(2026),
+                  onDelegate: () {},
+                  onSetup: () {},
+                  onRemove: () async {
+                    decision = await showDialog<String>(
+                      context: ctx,
+                      builder: (_) =>
+                          RevokeAgentDialog(row, 'API / Production'),
+                    );
+                  },
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('2 total  ·  1 queued'), findsOneWidget);
+      expect(find.text('Delegate access'), findsOneWidget);
+      await tester.tap(find.text('Revoke'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Cancel'));
+      await tester.pumpAndSettle();
+      expect(decision, isNull);
+      await tester.tap(find.text('Revoke'));
+      await tester.pumpAndSettle();
+      await tester.enterText(find.byType(TextFormField), 'Retire worker');
+      await tester.tap(find.text('Revoke binding'));
+      await tester.pumpAndSettle();
+      expect(decision, 'Retire worker');
+    },
+  );
+
+  testWidgets(
+    'enrollment requires the matching independent pin and a public file',
+    (tester) async {
+      tester.view.physicalSize = const Size(900, 1180);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      Json? result;
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: theme(),
+          home: Scaffold(
+            body: Builder(
+              builder: (ctx) => TextButton(
+                onPressed: () async {
+                  result = await showDialog<Json>(
+                    context: ctx,
+                    builder: (_) => EnrollmentDialog(
+                      project: subject,
+                      set: subject,
+                      environment: subject,
+                      scope: 'API / Production',
+                      pick: () async => XFile.fromData(
+                        Uint8List.fromList(utf8.encode(key)),
+                        name: 'agent.public',
+                        path: 'agent.public',
+                      ),
+                    ),
+                  );
+                },
+                child: const Text('Enroll'),
+              ),
+            ),
+          ),
+        ),
+      );
+      Future<void> tap(String caption) async {
+        await tester.ensureVisible(find.text(caption).last);
+        await tester.tap(find.text(caption).last);
+        await tester.pumpAndSettle();
+      }
+
+      await tap('Enroll');
+      await tap('Validation');
+      await tap('CI authorization');
+      expect(find.text('CI public key'), findsOneWidget);
+      await tap('CI authorization');
+      await tap('Grant redistribution');
+      expect(find.text('CI public key'), findsNothing);
+      final fields = find.byType(TextFormField);
+      await tester.enterText(fields.at(0), 'worker');
+      await tester.enterText(fields.at(1), subject);
+      await tester.enterText(fields.at(2), bytes(32));
+      await tap('Agent public key');
+      // Chrome reads the selected Blob outside Flutter's fake frame clock.
+      for (
+        var i = 0;
+        i < 30 && find.text('agent.public').evaluate().isEmpty;
+        i++
+      ) {
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 10)),
+        );
+        await tester.pumpAndSettle();
+      }
+      expect(find.text('agent.public'), findsOneWidget);
+      await tap('Submit enrollment');
+      expect(result, isNull);
+      expect(find.textContaining('does not match'), findsOneWidget);
+      await tester.enterText(fields.at(2), pin);
+      await tap('Submit enrollment');
+      expect(result?['mode'], 'redistribute');
+      expect(result?['instance']['expected'], pin);
+      expect(result!.containsKey('pipeline'), isFalse);
+    },
+  );
   final settings = Settings(
     'https://id.example/realms/test',
     'https://api.example',
@@ -383,6 +580,39 @@ void main() {
       'project': project,
       'set': set,
     };
+    // Exercise the same signed job creation on native and WebAssembly.
+    final enrolled = reopened.config({
+      'type': 'agent',
+      'request': {
+        'action': 'enroll',
+        'head': head(packet, 1),
+        'peers': [],
+        'environment': relation,
+        'id': subject,
+        'instance': agentPrincipal('delivery', subject, pin, key),
+        'redistribute': true,
+      },
+    });
+    final bound = head(enrolled['updates'][set], 2);
+    final listing = reopened.config({
+      'type': 'agent',
+      'request': {'action': 'list', 'head': bound},
+    });
+    expect(listing['agents'].single['mode'], 'redistribute');
+    final removed = reopened.config({
+      'type': 'agent',
+      'request': {
+        'action': 'remove',
+        'head': bound,
+        'peers': [],
+        'id': subject,
+      },
+    });
+    final empty = reopened.config({
+      'type': 'agent',
+      'request': {'action': 'list', 'head': head(removed['updates'][set], 3)},
+    });
+    expect(empty['agents'], isEmpty);
     final batch = reopened.config({
       'type': 'edit',
       'head': head(packet, 1),

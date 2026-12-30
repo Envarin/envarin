@@ -429,7 +429,27 @@ pub(crate) fn process(
             )?;
             ensure(state.assignment == binding)?;
             let before = fingerprint(&state)?;
-            let result = state.process(h, assignment, *task, history)?;
+            let pulse = if !history && task.delivery.is_none() {
+                Some((
+                    task.job.owner.encryption.clone(),
+                    task.job.packet.context.clone(),
+                    task.job.packet.digest()?,
+                ))
+            } else {
+                None
+            };
+            let mut result = state.process(h, assignment, *task, history)?;
+            // Only a verified head can produce a check-in. Never sign a
+            // catch-up step or add a new heartbeat to the stored retry packet.
+            if let Some((recipient, c, digest)) = pulse
+                && result.get("missing").is_none()
+            {
+                let mut scope = c[..4].to_vec();
+                scope.extend([c[8].clone(), digest, c[9].clone(), now()?.to_string()]);
+                let packet = Packet::seal(h, &recipient, "agent-heartbeat", scope, &())?;
+                result["heartbeat_digest"] = json!(packet.digest()?);
+                result["heartbeat"] = json!(packet);
+            }
             if fingerprint(&state)? == before {
                 return Ok(result);
             }

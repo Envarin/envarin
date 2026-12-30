@@ -26,7 +26,13 @@ String _target(Json row) =>
 class ContactPicker extends StatefulWidget {
   final List<Json> contacts;
   final String scope;
-  const ContactPicker(this.contacts, this.scope, {super.key});
+  final bool existingOnly;
+  const ContactPicker(
+    this.contacts,
+    this.scope, {
+    super.key,
+    this.existingOnly = false,
+  });
   @override
   State<ContactPicker> createState() => _ContactPickerState();
 }
@@ -49,8 +55,10 @@ class _ContactPickerState extends State<ContactPicker> {
           children: [
             Text(widget.scope, style: label),
             const SizedBox(height: 8),
-            const Text(
-              'Your members and known recipients. Check the relationship and full IDs before inviting.',
+            Text(
+              widget.existingOnly
+                  ? 'Only verified, active recipients in this environment are listed.'
+                  : 'Your members and known recipients. Check the relationship and full IDs before inviting.',
               style: small,
             ),
             const SizedBox(height: 16),
@@ -93,10 +101,11 @@ class _ContactPickerState extends State<ContactPicker> {
           onPressed: () => Navigator.pop(context),
           child: const Text('Cancel'),
         ),
-        OutlinedButton(
-          onPressed: () => Navigator.pop(context, <String, dynamic>{}),
-          child: const Text('Use contact details or IDs'),
-        ),
+        if (!widget.existingOnly)
+          OutlinedButton(
+            onPressed: () => Navigator.pop(context, <String, dynamic>{}),
+            child: const Text('Use contact details or IDs'),
+          ),
       ],
     );
   }
@@ -814,6 +823,13 @@ class _DecisionState extends State<_Decision> {
   }
 }
 
+typedef GrantSelection = ({
+  String code,
+  Set<String> rights,
+  bool pinned,
+  String? binding,
+});
+
 class GrantDialog extends StatefulWidget {
   final Json row, record, item;
   final String? verified;
@@ -833,8 +849,10 @@ class _GrantDialogState extends State<GrantDialog> {
   String input = '';
   // Every new grant needs an explicit choice, including revision refreshes.
   final rights = <String>{};
-  String? binding;
-  late bool pinned = widget.item['grant']?['mode'] == 'pinned';
+  late String? binding = widget.item['delegate']?['id'];
+  late bool pinned =
+      widget.item['delegate'] == null &&
+      widget.item['grant']?['mode'] == 'pinned';
   @override
   Widget build(BuildContext context) => AlertDialog(
     title: Text('Share ${widget.item["title"]}'),
@@ -864,20 +882,29 @@ class _GrantDialogState extends State<GrantDialog> {
               'This approves all current entries covered by the rights you select, including any withheld entries.',
               style: small,
             ),
-            CheckboxListTile(
-              contentPadding: EdgeInsets.zero,
-              dense: true,
-              title: const Text('Pin this revision'),
-              subtitle: const Text(
-                'Leave off to follow the sharing policy. Older pinned revisions are read only.',
-                style: small,
+            if (widget.item['delegate'] != null)
+              Padding(
+                padding: const EdgeInsets.only(top: 12),
+                child: SelectableText(
+                  'Delegate updates to ${widget.item["delegate"]["client"]}  ·  ${widget.item["delegate"]["id"]}',
+                  style: label,
+                ),
+              )
+            else
+              CheckboxListTile(
+                contentPadding: EdgeInsets.zero,
+                dense: true,
+                title: const Text('Pin this revision'),
+                subtitle: const Text(
+                  'Leave off to follow the sharing policy. Older pinned revisions are read only.',
+                  style: small,
+                ),
+                value: pinned,
+                onChanged: (v) => setState(() {
+                  pinned = v!;
+                  if (pinned) binding = null;
+                }),
               ),
-              value: pinned,
-              onChanged: (v) => setState(() {
-                pinned = v!;
-                if (pinned) binding = null;
-              }),
-            ),
             if (!pinned)
               for (final agent in widget.item['agents'] as List? ?? const [])
                 CheckboxListTile(
@@ -941,7 +968,11 @@ class _GrantDialogState extends State<GrantDialog> {
                   ));
               }
             : null,
-        child: const Text('Encrypt and share'),
+        child: Text(
+          widget.item['delegate'] != null
+              ? 'Encrypt and delegate'
+              : 'Encrypt and share',
+        ),
       ),
     ],
   );

@@ -102,6 +102,14 @@ Each poll processes stale delegated grants independently. Output contains the re
 
 Redistribution performs no CI refresh or independent validation and does not count as a deployment readiness report. Export projections require the owner's signed readiness result. Use a separate validation binding for independent checks. See [the distribution protocol](configuration-v1.md#delegated-delivery) for replay handling and trust limits.
 
+## Signed check-ins
+
+The [connected workspace](../apps/flutter/README.md#manage-customer-operated-agents) can enroll and remove bindings under the same change policy as the CLI. Upgrade the server through V20 and rebuild the Agent to see check-ins.
+
+After verifying the live assignment and its governance evidence, the Agent signs a fresh check-in even on an idle poll. Historical catch-up and individual delivery retries do not generate check-ins. The Agent posts to `/v1/agents/sets/{set}/{binding}/heartbeat`. The server requires the active workload, the assigned signing key and the current job context. It accepts a timestamp up to 120 seconds old or 60 seconds ahead and retains the latest check-in per binding. Replaying a packet cannot advance its signed time. A reporting error logs a warning and leaves the assigned work running.
+
+The owner reads `GET /v1/agents/sets/{set}/environments/{env}/health`. Rust verifies the enrolled signing key, scope, revision digest, input receipt and signed time before display. The owner checks validation results separately. Eligibility, rotation stage and delivery counters are server observations. A check-in establishes that the Agent processed the assignment at the signed time. It cannot prove successful downstream delivery or continuous uptime. No configuration names or values appear in the check-in. The server sees binding identifiers and timing. After restoration, wait for a fresh observation.
+
 ## Protocol and limits
 
 The [Rust engine](../crypto/core/src/scenario/project/configuration/agent.rs) uses signed encrypted configuration packets. Each input digest enters the owner's signed batch under `agent/BINDING`. The server installs jobs atomically with the governed revisions. The Agent verifies the owner signature, local pin, assignment, mode and lifetime before decrypting. Its input contains the resolved environment, selected schema layers and explicit absence for applicable declared rules. Other environment overrides, set titles, reference definitions and unrelated unset declarations are omitted.
@@ -109,6 +117,7 @@ The [Rust engine](../crypto/core/src/scenario/project/configuration/agent.rs) us
 | Packet | Signed context in order | Recipient and content |
 |---|---|---|
 | `agent-input` | Project, set, revision, environment, owner pin, CI pin/client/subject or three dashes, binding, revision digest, Agent pin/client/subject, mode, expiry | Agent receives scoped inputs and rules |
+| `agent-heartbeat` | Project, set, revision, environment, binding, input digest, revision digest, Unix seconds | Owner receives an encrypted unit value |
 | `agent-result` | Binding, revision digest, input digest, CI grant digest or dash, Unix time | Owner receives the assessment |
 | `agent-candidate` | CI grant digest, submission ID, owner submission digest | Agent receives the runner's contract |
 | `agent-preview` | Input digest, owner submission digest, candidate digest | Owner receives assessment and contract fingerprint inside encryption |
