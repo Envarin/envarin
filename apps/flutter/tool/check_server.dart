@@ -328,6 +328,7 @@ Future<void> exerciseSharing(
     await denied(recipient.readShared(active, shared), 403);
     await exerciseExchange(
       owner,
+      partner,
       recipient,
       subject,
       partner.organization,
@@ -341,6 +342,7 @@ Future<void> exerciseSharing(
 
 Future<void> exerciseExchange(
   ConnectedWorkspace owner,
+  ConnectedWorkspace supplier,
   ConnectedWorkspace recipient,
   String subject,
   String organization,
@@ -486,6 +488,166 @@ Future<void> exerciseExchange(
   } finally {
     temp.deleteSync(recursive: true);
   }
+
+  // A separate supplier device has write-only access. The recipient
+  // continues to hold a full production share and a pinned staging share.
+  await owner.share(a.$1, set, 4, {'config.read'}, a.$3, pinned: true);
+  final invitation = await owner.inviteRecipient(
+    project,
+    prod,
+    (await supplier.who())['subject'],
+    organizationId: organization,
+  );
+  Future<Json> find(ConnectedWorkspace actor) async =>
+      (await actor.accessList()).singleWhere((r) => r['id'] == invitation);
+  await supplier.acceptAccess(await find(supplier));
+  final code = supplier.review(await supplier.evidence(await find(supplier)));
+  for (final op in ['verify', 'approve', 'provision']) {
+    await owner.transition(await find(owner), op, code);
+  }
+  await supplier.transition(await find(supplier), 'receive', code);
+  final writer = await find(supplier), outgoing = await find(owner);
+  await owner.share(outgoing, set, 4, {'config.write', 'secret.write'}, code);
+  Future<Json> writable() async => (await supplier.received(writer)).single;
+  await denied(supplier.readShared(writer, await writable()), 403);
+  final entries = owner.view(await current(), prod)['entries'] as List;
+  String key(String kind) =>
+      entries.singleWhere((r) => r['kind'] == kind)['id'];
+  Future<String> send(String kind, String value) async =>
+      supplier.proposeReplacement(
+        writer,
+        await writable(),
+        kind: kind,
+        entry: key(kind),
+        value: value,
+      );
+  Future<Json> pending(String pid) async =>
+      (await owner.pendingProposals(set)).singleWhere((r) => r['id'] == pid);
+  Future<String> status(String pid) async => (await supplier.sentProposals(
+    writer,
+  )).singleWhere((r) => r['id'] == pid)['status'];
+  Future<ProposalReview> inspect(String pid) async =>
+      owner.inspectProposal(await current(), await pending(pid), outgoing);
+  final rejected = await send('secret', 'unused');
+  await owner.rejectProposal(set, rejected);
+  check(
+    await status(rejected) == 'rejected' && (await current())['revision'] == 4,
+  );
+  final stale = await send('config', '12');
+  final timeout = await send('config', '120');
+  final preview = await inspect(timeout);
+  check(
+    preview.preview['current'] == '90' &&
+        preview.preview['proposed'] == '120' &&
+        preview.ready,
+  );
+  check(await status(timeout) == 'pending');
+  await denied(supplier.pendingProposals(set), 403);
+  await denied(recipient.sentProposals(writer), 403);
+  final applied = await owner.approveProposal(preview, '');
+  check(
+    applied['revision'] == 5 &&
+        applied['distribution']['refreshed'] == 2 &&
+        await status(timeout) == 'applied',
+  );
+  check(
+    (await grant(a.$2))['revision'] == 4 &&
+        (await grant(b.$2))['revision'] == 5,
+  );
+  check(
+    (await recipient.readShared(
+      b.$2,
+      await grant(b.$2),
+    ))['entries'].any((r) => r['value'] == '120'),
+  );
+  check(await status(stale) == 'stale');
+  await denied(inspect(stale), 409);
+  await owner.rejectProposal(set, stale);
+  final superseded = await send('config', '999');
+  final previous = await inspect(superseded);
+  await owner.share(outgoing, set, 5, {'secret.write'}, code);
+  await denied(owner.approveProposal(previous, ''), 403);
+  check(
+    await status(superseded) == 'stale' && (await current())['revision'] == 5,
+  );
+  await owner.rejectProposal(set, superseded);
+  await denied(send('config', '999'), 487);
+  await denied(
+    supplier.api.request(
+      'GET',
+      '/v1/sets/$set/grants/$invitation/config.write',
+      relationship: supplier.relationship,
+    ),
+    403,
+  );
+  await owner.nominate(b.$1, b.$3);
+  await owner.nominate(outgoing, code);
+  await owner.configureChanges(prod, 'approval', set: set, approvals: 1);
+  final secret = 'replacement-$token';
+  final pid = await send('secret', secret);
+  final review = await inspect(pid);
+  check(
+    review.ready &&
+        review.preview['changed'] == true &&
+        !review.preview.containsKey('proposed') &&
+        !review.preview.containsKey('current'),
+  );
+  check(
+    !jsonEncode([
+      review.preview,
+      review.impact,
+      await supplier.sentProposals(writer),
+    ]).contains(token),
+  );
+  await denied(owner.approveProposal(review, ''), 428);
+  final queued = await owner.approveProposal(review, 'Supplier rotation');
+  check(
+    queued['status'] == 'pending' &&
+        !queued.containsKey('distribution') &&
+        await status(pid) == 'review',
+  );
+  check(
+    (await pending(pid))['change_id'] == queued['change'] &&
+        (await writable())['revision'] == 5,
+  );
+  await denied(owner.approveProposal(review, 'Duplicate'), 409);
+  await denied(owner.rejectProposal(set, pid), 409);
+  check((await supplier.reviews(await find(supplier))).isEmpty);
+  final reviewer = (await recipient.accessList()).singleWhere(
+    (r) => r['id'] == b.$2['id'],
+  );
+  final assigned = await recipient.inspectChange(
+    project,
+    (await recipient.reviews(reviewer)).single,
+    reviewer: reviewer,
+    code: b.$3,
+  );
+  await recipient.decideChange(assigned, 'approve', reviewer: reviewer);
+  check((await current())['revision'] == 5);
+  final detail = await owner.inspectChange(
+    project,
+    (await owner.changes(set)).singleWhere((r) => r['id'] == queued['change']),
+  );
+  final published = await owner.decideChange(detail, 'publish');
+  check(
+    published['distribution']['refreshed'] == 2 &&
+        await status(pid) == 'applied',
+  );
+  check(
+    (await writable())['revision'] == 6 && (await grant(a.$2))['revision'] == 4,
+  );
+  check(
+    (await recipient.readShared(
+          b.$2,
+          await grant(b.$2),
+          revealEntry: key('secret'),
+        ))['value'] ==
+        secret,
+  );
+  await denied(supplier.readShared(writer, await writable()), 403);
+  await owner.revokeAccess(outgoing);
+  await denied(supplier.sentProposals(writer), 403);
+  check((await grant(b.$2))['revision'] == 6);
 }
 
 Future<void> exerciseDistribution(

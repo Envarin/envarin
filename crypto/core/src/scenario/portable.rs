@@ -367,6 +367,10 @@ impl Account {
                                         | "verify_baseline"
                                 )
                             ) => {}
+                    // Supplier reviews never return a secret value, even to
+                    // the owner. Applying a review produces a sealed batch.
+                    Some("review") if reveal_entry.is_none() && operation["reveal"] == false => {}
+                    Some("propose") if reveal_entry.is_none() => {}
                     Some("show" | "read")
                         if operation["reveal"] == json!(reveal_entry.is_some()) => {}
                     Some(

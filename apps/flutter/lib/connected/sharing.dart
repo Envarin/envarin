@@ -292,6 +292,7 @@ extension _Sharing on _ConnectedState {
 
   Future<void> manage(Json row) async {
     final shares = <Json>[];
+    List<Json> history = [];
     if (row['outgoing']) {
       final pid = id(row['project_id']);
       for (final set in await ws.sets(pid)) {
@@ -315,9 +316,12 @@ extension _Sharing on _ConnectedState {
       }
     } else {
       shares.addAll(await ws.received(row));
+      history = await ws.sentProposals(row);
     }
     clear();
+    if (!mounted || session == null) return;
     trackShare(row);
+    sent = history;
     availableShares.addAll(shares);
   }
 
@@ -372,6 +376,7 @@ extension _Sharing on _ConnectedState {
       if (code == null) return;
     }
     final result = await ws.readShared(row, grant, expectedCode: code);
+    if (!mounted || session == null) return;
     clear();
     trackShare(row);
     receivedGrant = grant;
@@ -426,7 +431,7 @@ extension _Sharing on _ConnectedState {
       Heading(
         _route(selected),
         receivedGrant != null
-            ? 'Received revision ${receivedGrant!["revision"]}  ·  Read only'
+            ? 'Received revision ${receivedGrant!["revision"]}  ·  ${writableKinds(receivedGrant!).isEmpty ? 'Read only' : 'Replacements require owner review'}'
             : outgoing
             ? 'Manage encrypted shares'
             : 'Shared with this device',
@@ -477,6 +482,7 @@ extension _Sharing on _ConnectedState {
             padding: const EdgeInsets.only(bottom: 12),
             child: shareCard(selected, item),
           ),
+        if (!outgoing && sent.isNotEmpty) proposalHistory(selected),
       ],
     ];
   }
@@ -598,9 +604,16 @@ extension _Sharing on _ConnectedState {
                   )
                 else if (!readable)
                   const Text(
-                    'Write only. Use the CLI to propose a change.',
+                    'Write only. Obtain an entry ID from the owner.',
                     style: small,
                   ),
+                if (!outgoing && currentGrant(item))
+                  for (final kind in writableKinds(item))
+                    action(
+                      LucideIcons.pencil,
+                      'Propose ${_replacementKind(kind)} by ID',
+                      () => run(() => propose(row, item, kind)),
+                    ),
               ],
             ),
           ],
@@ -743,6 +756,7 @@ const stepLabels = {
   'open': 'Confirm device code',
   'nominate': 'Add reviewer',
   'review': 'Verify and open',
+  'proposal': 'Verify proposal device',
 };
 
 class _Binding extends StatelessWidget {
@@ -818,6 +832,8 @@ class _DecisionState extends State<_Decision> {
                   'This device will receive encrypted change messages and can vote in this environment. Adding it invalidates pending changes for this project.',
                 'review' =>
                   'Confirm the original device binding before opening the signed change summary.',
+                'proposal' =>
+                  'Check the original device binding before sending or reviewing an encrypted replacement.',
                 'open' =>
                   'Check the original device binding before opening this set.',
                 _ =>
@@ -982,7 +998,7 @@ class _GrantDialogState extends State<GrantDialog> {
                       }),
               ),
             const Text(
-              'Comparison requires names and owner delivery on a new-format revision. Export requires both reads and a complete current share. Use the CLI for proposals.',
+              'Comparison requires names and owner delivery on a new-format revision. Export requires both reads and a complete current share. Write permissions allow proposals for all local entries of that kind.',
               style: small,
             ),
           ],

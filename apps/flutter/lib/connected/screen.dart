@@ -22,6 +22,7 @@ import 'export_native.dart'
     as outputFile;
 
 part 'sharing.dart';
+part 'proposals.dart';
 part 'exchange.dart';
 part 'policy.dart';
 part 'agents.dart';
@@ -112,6 +113,7 @@ class _ConnectedState extends State<ConnectedScreen>
   Json? project, doc, view;
   Json? selectedInvite, receivedGrant;
   final List<Json> availableShares = [];
+  List<Json> proposals = [], sent = [];
   final search = TextEditingController();
   String env = 'base', query = '', subject = '';
   String? problem, notice;
@@ -246,6 +248,7 @@ class _ConnectedState extends State<ConnectedScreen>
     comparison = null;
     historyLimit = 12;
     submissions = [];
+    proposals = [];
     reviewers = [];
     changeRules = null;
     roster = null;
@@ -255,6 +258,7 @@ class _ConnectedState extends State<ConnectedScreen>
     selectedInvite = null;
     receivedGrant = null;
     availableShares.clear();
+    sent = [];
     query = '';
     search.clear();
     rows = [];
@@ -305,7 +309,8 @@ class _ConnectedState extends State<ConnectedScreen>
         return;
       }
       final readingShare = page == PageId.sharing && receivedGrant != null;
-      if (readingShare && status != 485 && status != 486) clear();
+      if (readingShare && status != 485 && status != 486 && status != 487)
+        clear();
       if (status == 403 && session != null) {
         ws.lock();
         project = null;
@@ -313,6 +318,10 @@ class _ConnectedState extends State<ConnectedScreen>
         page = PageId.identities;
       }
       problem = switch (status) {
+        487 =>
+          'Cannot prepare this replacement. Check the current write grant, entry ID and value size.',
+        488 =>
+          'Could not verify the replacement. Check its entry ID, type, signature and current revision.',
         485 =>
           'Cannot export this revision. Check the format, permissions, schema and completeness.',
         486 =>
@@ -478,6 +487,7 @@ class _ConnectedState extends State<ConnectedScreen>
     comparison = null;
     historyLimit = 12;
     submissions = [];
+    proposals = [];
     reviewers = [];
     changeRules = null;
     roster = null;
@@ -1415,10 +1425,31 @@ class _ConnectedState extends State<ConnectedScreen>
       ],
     );
     final buttons = receivedGrant != null
-        ? const SizedBox.shrink()
+        ? currentGrant(receivedGrant!) &&
+                  localEntryId(row['id']) &&
+                  writableKinds(receivedGrant!).contains(row['kind'])
+              ? tool(
+                  LucideIcons.pencil,
+                  'Propose replacement',
+                  () => run(
+                    () => propose(
+                      selectedInvite!,
+                      receivedGrant!,
+                      row['kind'],
+                      entry: row,
+                    ),
+                  ),
+                )
+              : const SizedBox.shrink()
         : Row(
             mainAxisSize: MainAxisSize.min,
             children: [
+              if (localEntryId(row['id']) && row['reference'] == null)
+                tool(
+                  LucideIcons.copy,
+                  'Entry ID for a supplier',
+                  () => run(() => shareEntryId(row)),
+                ),
               tool(
                 LucideIcons.pencil,
                 'Edit value',

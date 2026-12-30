@@ -13,6 +13,7 @@ import 'package:envarin_crypto/lease_profile.dart';
 import 'auth.dart';
 
 part 'access.dart';
+part 'proposal_workspace.dart';
 part 'exchange_workspace.dart';
 part 'review_workspace.dart';
 part 'audit_workspace.dart';
@@ -266,6 +267,7 @@ class ConnectedWorkspace {
     Json batch,
     String message, {
     String? changeId,
+    String? proposalId,
   }) async {
     // Validation diagnostics can contain local fields. Only signed batches go on the wire.
     if (batch['status'] == 'blocked' ||
@@ -273,9 +275,12 @@ class ConnectedWorkspace {
         batch['signature'] == null)
       throw const Failure(422);
     final delivery = distribution;
+    final path = proposalId == null
+        ? 'sets/$set'
+        : 'sets/$set/proposals/${id(proposalId)}';
     try {
       return await delivery.published(
-        await _request('PUT', 'sets/$set', batch) as Json,
+        await _request('PUT', path, batch) as Json,
       );
     } on Failure catch (error) {
       if (error.status != 428 || error.policy == null) rethrow;
@@ -314,8 +319,7 @@ class ConnectedWorkspace {
         },
       });
       return delivery.published(
-        await _request('PUT', 'sets/$set', {...batch, 'governance': notes})
-            as Json,
+        await _request('PUT', path, {...batch, 'governance': notes}) as Json,
       );
     }
   }

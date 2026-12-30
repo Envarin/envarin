@@ -20,6 +20,104 @@ import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 
 void main() {
+  const supplier = {
+    'project': 'API',
+    'environment': 'Production',
+    'outgoing': true,
+    'recipient_name': 'Operator',
+    'organization_id': 'org',
+    'organization_name': 'Supplier',
+  };
+  testWidgets(
+    'write-only proposal needs a valid ID and masks the replacement',
+    (tester) async {
+      ({String entry, String value})? draft;
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: Builder(
+              builder: (ctx) => TextButton(
+                onPressed: () async {
+                  draft = await showDialog<({String entry, String value})>(
+                    context: ctx,
+                    builder: (_) => const ReplacementDialog(supplier, {
+                      'revision': 4,
+                      'set_id': 'test',
+                    }, 'secret'),
+                  );
+                },
+                child: const Text('Start'),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.tap(find.text('Start'));
+      await tester.pumpAndSettle();
+      expect(
+        tester.widget<TextField>(find.byType(TextField).last).obscureText,
+        isTrue,
+      );
+      await tester.enterText(find.byType(TextFormField).last, 'synthetic');
+      await tester.enterText(find.byType(TextFormField).first, 'not-an-id');
+      await tester.tap(find.text('Send proposal'));
+      await tester.pumpAndSettle();
+      expect(find.textContaining('32-character'), findsOneWidget);
+      expect(draft, isNull);
+      await tester.enterText(find.byType(TextFormField).first, 'a' * 32);
+      await tester.tap(find.text('Send proposal'));
+      await tester.pumpAndSettle();
+      expect(draft, (entry: 'a' * 32, value: 'synthetic'));
+    },
+  );
+
+  testWidgets(
+    'owner preview shows variable differences and suppresses secret values even when blocked',
+    (tester) async {
+      Widget dialog(String kind, bool ready) => MaterialApp(
+        home: Scaffold(
+          body: ProposalDialog(
+            const {'id': 'id', 'revision': 4},
+            supplier,
+            {
+              'name': 'TEST',
+              'origin': 'base',
+              'kind': kind,
+              'changed': true,
+              'current': 'before-marker',
+              'proposed': 'after-marker',
+            },
+            const [],
+            'set',
+            const {},
+            ready,
+          ),
+        ),
+      );
+      await tester.pumpWidget(dialog('secret', false));
+      expect(find.textContaining('marker'), findsNothing);
+      expect(find.textContaining('Secret value changes'), findsOneWidget);
+      expect(find.text('Approve proposal'), findsNothing);
+      expect(find.text('Reject'), findsOneWidget);
+      await tester.pumpWidget(dialog('config', true));
+      expect(find.textContaining('before-marker'), findsOneWidget);
+      expect(find.textContaining('after-marker'), findsOneWidget);
+      expect(find.text('Approve proposal'), findsOneWidget);
+    },
+  );
+
+  test('write scopes and local IDs are independent of read access', () {
+    expect(writableKinds({'rights': 'config.read,secret.write'}), ['secret']);
+    expect(writableKinds({'rights': 'config.write,secret.write'}), [
+      'config',
+      'secret',
+    ]);
+    expect(writableKinds({'rights': 'config.read,secret.read'}), isEmpty);
+    expect(localEntryId('a' * 32), isTrue);
+    expect(localEntryId('source/${"a" * 32}'), isFalse);
+    expect(localEntryId('secret'), isFalse);
+  });
+
   test(
     'literal import preserves values and rejects ambiguous lines without echoing',
     () {
@@ -2748,6 +2846,13 @@ void main() {
     });
     final api = await login.exchange('example', transport: transport);
     expect(await api.request('GET', '/v1/me'), isEmpty);
+    await expectLater(
+      api.request(
+        'GET',
+        '/v1/sets/${'a' * 36}/grants/${'b' * 36}/secret.write/../read',
+      ),
+      throwsFormatException,
+    );
     await expectLater(
       api.request('GET', '/v1/../other'),
       throwsFormatException,

@@ -168,7 +168,11 @@ class Api {
   }) async {
     if (_bearer == null || !DateTime.now().isBefore(expires))
       throw const Failure(401);
-    if (!RegExp(r'^/v1/[a-zA-Z0-9_/-]+$').hasMatch(path))
+    if (!RegExp(r'^/v1/[a-zA-Z0-9_/-]+$').hasMatch(path) &&
+        !(method == 'GET' &&
+            RegExp(
+              r'^/v1/sets/[0-9a-f-]{36}/grants/[0-9a-f-]{36}/(config|secret)\.write$',
+            ).hasMatch(path)))
       throw const FormatException();
     final req = http.Request(method, origin.replace(path: path))
       ..followRedirects = false;

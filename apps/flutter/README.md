@@ -20,7 +20,7 @@ The launcher builds the clients using a temporary environment file. It serves th
 4. **Members** lets owners invite a Keycloak subject or suspend a member. The recipient can accept from **Relationships**. A membership alone does not grant an owner’s project keys. **Devices** lists enrolled devices and permits revocation. Revocation does not erase existing copies.
 5. The local session ends on expiry, explicit exit or reload. The Keycloak browser session can remain active. Sign in again and reselect your device. Each selected relationship is tied to one access token.
 
-The connected UI manages owner-held sets. It signs encrypted changes locally, detects stale revisions and can submit changes that require approval. Use the CLI for recipient change proposals and additional device creation. A fresh device does not automatically acquire another device’s encrypted sets. Back up the encrypted file and both passwords separately before relying on an identity. This preview has no lost-device recovery UI.
+The connected UI manages owner-held sets. It signs encrypted changes locally, detects stale revisions and can submit changes that require approval. Use the CLI for additional device creation. A fresh device does not automatically acquire another device’s encrypted sets. Back up the encrypted file and both passwords separately before relying on an identity. This preview has no lost-device recovery UI.
 
 ### Import, compare and export a service
 
@@ -44,6 +44,19 @@ Use separate browser profiles for the three disposable accounts to keep Keycloak
 5. As the owner, choose **Manage shares → Share set** and select permissions explicitly. Try **See secret names** first. As the member, select **Shared sets → Open set**. Only permitted entries are shown. Change permissions to allow secret reads and reopen the set to try a timed reveal. The CLI also supports proposal and export permissions.
 6. Change a timeout as the owner. Refresh the member’s view and check the new value. Rotate an already shared password, then introduce another secret. By default the existing password follows publication and the new entry stays hidden. Open **Manage shares → Review entries** as the owner to inspect the withheld names, reselect rights and explicitly release the current set within those rights.
 7. **Stop sharing** revokes one set, while **Revoke invitation** ends access to every set under that invitation. Neither can erase previously obtained data.
+
+### Propose a supplier change
+
+Use the matching server and connected Flutter builds. The proposal replaces one existing local entry in one environment. The owner can reject it without opening it. A supplier cannot use this flow to add entries, change their classification, edit the base or modify an imported reference.
+
+1. **Owner** — In **Recipient access → Manage shares**, enable **Propose variable changes** or **Propose secret changes**. Read permissions are independent. Write permission covers all local entries of that kind in the set and environment. For a single permitted secret, use a dedicated set. An entry ID identifies the target and carries no authorization.
+2. **Owner** — For a write-only supplier, use **Configuration → Entry ID for a supplier** on the local entry. Send the set and entry IDs privately. No secret name or value is needed.
+3. **Supplier** — Under the intended relationship, open **Recipient access → Shared sets**. Choose **Propose secret by ID** or **Propose variable by ID**. With read access you can also open a set and choose **Propose replacement** beside a visible local entry. Confirm the device code when prompted. Check the environment and revision, enter the new value and choose **Send proposal**. **Sent proposals → Refresh status** reports the outcome.
+4. **Owner** — In **Changes**, select the target set. **Supplier proposals** covers all its environments. Verify the supplier, device and environment. **Review proposal** shows the old and new ordinary values or a masked secret change, the resulting override and the affected sets. A schema violation blocks publication. Choose **Reject** or **Approve proposal**. Enter a commit message if required, omitting names and values.
+5. **Reviewer** — When independent approvals are required, review the signed summary in **Review inbox**. The proposer and publishing owner cannot count towards the threshold. Only assigned reviewers receive the review note. The owner publishes the approved change in **Changes**. An open review must be resolved or cancelled before its source proposal can be acted on separately. Cancellation or a declined review returns a still-current proposal to owner consideration.
+6. **After publication** — The publishing client automatically refreshes eligible following grants for each changed set. Pinned shares remain pinned. Agent-managed grants use their existing delegation. Withheld entries still require review. If a delivery fails, use **Recipient access → Manage shares → Retry delivery** for a single missed revision or issue a fresh share. Check the published revision before retrying. Deployment is separate.
+
+The connected lab uses synthetic data to exercise rejection, stale grants, a write-only replacement, owner review, supplier exclusion from voting, independent approval, publication, automatic delivery and pin preservation.
 
 ### Identities and contact details
 

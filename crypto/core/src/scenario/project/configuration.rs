@@ -960,6 +960,14 @@ impl Command {
                 proposal.check(&access.record.recipient.signing, "proposal")?;
                 let change: Replacement = proposal.open(h, "proposal")?;
                 let mut doc = head.open(h)?;
+                ensure(!change.value.contains('\0'))?;
+                let effective = doc.view(&access.record.binding[1], None);
+                let before = effective["entries"]
+                    .as_array()
+                    .ok_or(Error::Invalid)?
+                    .iter()
+                    .find(|row| row["id"] == change.entry && row.get("reference").is_none())
+                    .ok_or(Error::Invalid)?;
                 let e = doc.entry(&change.entry)?;
                 ensure(
                     c[7] == e.kind.name()
@@ -969,6 +977,12 @@ impl Command {
                 )?;
                 if !apply {
                     let mut result = json!({"name":e.name,"kind":e.kind,"entry":change.entry,"environment":access.record.binding[1]});
+                    result["origin"] = before["origin"].clone();
+                    result["changed"] =
+                        json!(before["value"].as_str() != Some(change.value.as_str()));
+                    if e.kind == Kind::Config {
+                        result["current"] = before["value"].clone();
+                    }
                     if reveal || e.kind == Kind::Config {
                         result["proposed"] = json!(change.value);
                     }

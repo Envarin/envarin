@@ -19,9 +19,26 @@ extension _Changes on _ConnectedState {
     final history = await ws.changes(current['set']);
     if (!mounted || doc != current) return;
     submissions = history;
+    final pending = await ws.pendingProposals(current['set']);
+    final contacts = await ws.accessList();
+    if (!mounted || doc != current) return;
+    proposals = [
+      for (final item in pending)
+        {
+          ...item,
+          'supplier': contacts
+              .where(
+                (r) =>
+                    r['id'] == item['invitation'] &&
+                    r['outgoing'] == true &&
+                    r['project_id'] == current['project'] &&
+                    r['environment_id'] == item['environment_id'],
+              )
+              .firstOrNull,
+        },
+    ];
     if (env == 'base') return;
     final rules = await ws.changePolicy(env);
-    final contacts = await ws.accessList();
     if (!mounted || doc != current) return;
     reviewers = contacts
         .where(
@@ -104,6 +121,7 @@ extension _Changes on _ConnectedState {
           ],
         ),
         if (rules != null) ...[const SizedBox(height: 14), policyPanel(rules)],
+        supplierInbox(),
         const SizedBox(height: 24),
         const Text(
           'Pending changes',
