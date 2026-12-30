@@ -1,4 +1,5 @@
 import 'dart:math';
+import 'package:envarin_crypto/distribution.dart';
 import 'package:envarin_crypto/account.dart';
 import 'auth.dart';
 
@@ -121,6 +122,30 @@ class ConnectedWorkspace {
 
   Future<dynamic> _request(String verb, String path, [Json? data]) =>
       api.request(verb, '/v1/$path', relationship: relationship, data: data);
+  Distribution get distribution {
+    final keys = _keys!;
+    final selected = relationship;
+    return Distribution((method, path, [data]) {
+      if (_keys != keys || membership?['id'] != selected)
+        throw const Failure(403);
+      return _request(method, path, data);
+    }, (request) => _signLocal(keys, request));
+  }
+
+  Json _signLocal(Account keys, Json request) {
+    if (_keys != keys) throw const Failure(403);
+    try {
+      return keys.config({'type': 'distribution', 'request': request});
+    } on StateError {
+      throw const Failure(460);
+    }
+  }
+
+  Future<void> nameDevice(String name) =>
+      _request('PUT', 'admin/device-name', {'name': name});
+  Future<void> alias(String invite, String name) =>
+      _request('PUT', 'admin/aliases/${id(invite)}', {'name': name});
+  Future<List<Json>> contacts() => _list('admin/contacts');
   Future<List<Json>> projects() => _list('admin/projects');
   Future<List<Json>> devices() =>
       _list('me/$relationship/devices', selected: false);
@@ -172,6 +197,7 @@ class ConnectedWorkspace {
     return set;
   }
 
+  Future<List<Json>> peers(String set) => _list('sets/${id(set)}/peers');
   Future<Json> head(String project, String set, {int? revision}) async {
     final doc = await _request('GET', 'sets/${id(set)}') as Json;
     if (doc['set'] != set ||
@@ -213,8 +239,11 @@ class ConnectedWorkspace {
         batch['updates'] is! Map ||
         batch['signature'] == null)
       throw const Failure(422);
+    final delivery = distribution;
     try {
-      return await _request('PUT', 'sets/$set', batch) as Json;
+      return await delivery.published(
+        await _request('PUT', 'sets/$set', batch) as Json,
+      );
     } on Failure catch (error) {
       if (error.status != 428 || error.policy == null) rethrow;
       final policy = error.policy!;
@@ -251,8 +280,10 @@ class ConnectedWorkspace {
             'organization': policy['organization'],
         },
       });
-      return await _request('PUT', 'sets/$set', {...batch, 'governance': notes})
-          as Json;
+      return delivery.published(
+        await _request('PUT', 'sets/$set', {...batch, 'governance': notes})
+            as Json,
+      );
     }
   }
 }

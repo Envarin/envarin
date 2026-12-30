@@ -94,36 +94,149 @@ void main() {
     api.close();
     await expectLater(api.request('GET', '/v1/me'), throwsA(isA<Failure>()));
   });
+  test(
+    'contact details include only routing labels and reject extra fields',
+    () {
+      const sub = 'f34b7761-c62b-4acd-8000-000000000001';
+      final card = contactCard({
+        'organizationId': '',
+        'organization': '',
+        'name': 'Alex',
+        'rootPin': 'not a contact field',
+      }, sub);
+      expect(card, isNot(contains('rootPin')));
+      final data = parseContact(card);
+      expect(data['organization_id'], isNull);
+      expect(data['subject'], sub);
+      expect(
+        () => parseContact(jsonEncode({...data, 'organization_id': sub})),
+        throwsFormatException,
+      );
+      expect(
+        () => parseContact(jsonEncode({...data, 'device_name': 'test'})),
+        throwsFormatException,
+      );
+      expect(
+        () => parseContact(
+          jsonEncode({...data, 'recipient_name': 'Alex\nTrusted'}),
+        ),
+        throwsFormatException,
+      );
+    },
+  );
+  testWidgets('known names and aliases select exactly one relationship', (
+    tester,
+  ) async {
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: theme(),
+        home: const ContactPicker([
+          {
+            'subject': 'one',
+            'recipient_name': 'Alex',
+            'organization_id': 'a',
+            'organization_name': 'Northwind',
+            'organization_alias': 'Partner',
+          },
+          {
+            'subject': 'two',
+            'recipient_name': 'Alex',
+            'organization_id': 'b',
+            'organization_name': 'Other',
+          },
+        ], 'Portal / Production'),
+      ),
+    );
+    expect(find.textContaining('Alex'), findsNWidgets(2));
+    await tester.enterText(find.byType(TextField), 'partner');
+    await tester.pumpAndSettle();
+    expect(find.textContaining('Alex'), findsOneWidget);
+    expect(find.textContaining('Northwind'), findsOneWidget);
+    expect(find.textContaining('two'), findsNothing);
+  });
+  testWidgets(
+    'independent rotation and addition rules, recipient overrides and reset',
+    (tester) async {
+      tester.view.physicalSize = const Size(1280, 1400);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      final rules = <String, dynamic>{
+        'environment': <String, dynamic>{},
+        'sets': <String, dynamic>{},
+        'recipients': <String, dynamic>{},
+        'entries': <String, dynamic>{},
+      };
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: theme(),
+          home: PolicyDialog(
+            rules: rules,
+            environment: 'Production',
+            set: 'my-set',
+            title: 'API',
+            recipient: const {
+              'id': 'invite',
+              'recipient_name': 'Alex',
+              'subject': 'person',
+            },
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      Future<void> choose(int i, String choice) async {
+        await tester.tap(find.byType(DropdownButtonFormField<String>).at(i));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text(choice).last);
+        await tester.pumpAndSettle();
+      }
+
+      await choose(3, 'Review');
+      await choose(4, 'Automatic');
+      expect(rules['recipients']['my-set/invite'], {
+        'secret_updates': false,
+        'new_secrets': true,
+      });
+      await choose(3, 'Inherit · Automatic');
+      expect(rules['recipients']['my-set/invite'], {'new_secrets': true});
+      await choose(0, 'Environment default');
+      await choose(3, 'Review');
+      expect(rules['environment'], {'secret_updates': false});
+      expect(rules['sets'], isEmpty);
+    },
+  );
   testWidgets('sharing requires explicit rights and a complete device code', (
     tester,
   ) async {
     tester.view.physicalSize = const Size(1440, 1600);
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.reset);
-    ({String code, Set<String> rights})? result;
+    ({String code, Set<String> rights, bool pinned})? result;
     await tester.pumpWidget(
       MaterialApp(
         home: Builder(
           builder: (ctx) => Scaffold(
             body: TextButton(
               onPressed: () async {
-                result = await showDialog<({String code, Set<String> rights})>(
-                  context: ctx,
-                  builder: (_) => GrantDialog(
-                    {
-                      'project': 'Service',
-                      'environment': 'Test',
-                      'subject': 'person',
-                    },
-                    {'binding': List.filled(14, 'id')},
-                    {
-                      'title': 'Shared',
-                      'revision': 2,
-                      'grant': {'rights': 'config.read,secret.read,export'},
-                    },
-                    null,
-                  ),
-                );
+                result =
+                    await showDialog<
+                      ({String code, Set<String> rights, bool pinned})
+                    >(
+                      context: ctx,
+                      builder: (_) => GrantDialog(
+                        {
+                          'project': 'Service',
+                          'environment': 'Test',
+                          'subject': 'person',
+                        },
+                        {'binding': List.filled(14, 'id')},
+                        {
+                          'title': 'Shared',
+                          'revision': 2,
+                          'grant': {'rights': 'config.read,secret.read,export'},
+                        },
+                        null,
+                      ),
+                    );
               },
               child: const Text('Share'),
             ),
@@ -161,6 +274,7 @@ void main() {
     await tester.enterText(find.byType(TextFormField), code);
     await tap('Encrypt and share');
     expect(result!.code, code);
+    expect(result!.pinned, isFalse);
     expect(result!.rights, {'secret.read'});
   });
   test('device file round trip, encrypted edits and redacted reads', () async {
@@ -251,6 +365,33 @@ void main() {
       'environment': 'base',
       'reveal': false,
     };
+    final rules = reopened.config({
+      'type': 'distribution',
+      'request': {
+        'action': 'save',
+        'project': project,
+        'environment': relation,
+        'version': 1,
+        'policy': {
+          'environment': {'secret_updates': false, 'new_secrets': true},
+        },
+      },
+    });
+    expect(jsonEncode(rules), isNot(contains('new_secrets')));
+    dynamic loadPolicy(String environment) => reopened.config({
+      'type': 'distribution',
+      'request': {
+        'action': 'load',
+        'project': project,
+        'environment': environment,
+        'policy': rules,
+      },
+    });
+    expect(loadPolicy(relation)['rules']['environment'], {
+      'secret_updates': false,
+      'new_secrets': true,
+    });
+    expect(() => loadPolicy(set), throwsStateError);
     final row = reopened.config(show)['entries'].single;
     expect(row['redacted'], isTrue);
     expect(row['value'], isNull);

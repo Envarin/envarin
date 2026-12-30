@@ -31,7 +31,28 @@ Use separate browser profiles for the three disposable accounts to keep Keycloak
 3. As the member, select the intended relationship and **Accept invitation** on the device that should receive the grant. Compare project, environment, invitation, subject, organization and device IDs with the owner over an independent authenticated channel. Exchange and retain the complete 44-character device code there. Stop if anything differs.
 4. As the owner, open **Recipient access**, choose **Verify device** and enter that code. Review **Approve device** and **Provision device** separately. As the member, choose **Receive access** and enter the original code. After locking or switching relationships, use the code from the independent exchange again.
 5. As the owner, choose **Manage shares → Share set** and select permissions explicitly. Try **See secret names only** first. As the member, select **Shared sets → Open set**. Only permitted entries are shown. Change permissions to allow secret reads and reopen the set to try a timed reveal. Proposal and export permissions are usable through the CLI.
-6. Edit the set as the owner. The old grant becomes stale. Choose **Refresh share** and reselect permissions for the new revision. **Stop sharing** revokes one set, while **Revoke invitation** ends access to every set under that invitation. Neither can erase previously obtained data.
+6. Change a timeout as the owner. Refresh the member’s view and check the new value. Rotate an already shared password, then introduce another secret. By default the existing password follows publication and the new entry stays hidden. Open **Manage shares → Review entries** as the owner to inspect the withheld names, reselect rights and explicitly release the current set within those rights.
+7. **Stop sharing** revokes one set, while **Revoke invitation** ends access to every set under that invitation. Neither can erase previously obtained data.
+
+### Identities and contact details
+
+Use **Devices → Name this device** to set a label. **Recipient access → Copy contact details** copies the selected name, relationship and routing IDs. For a first invitation choose **Invite recipient → Use contact details or IDs**. An existing contact can be found by name, organization, alias or ID. Search is limited to the owner’s members and contacts with accepted, unexpired invitations. Select **Organization alias** on an outgoing invitation to give that organization a private label for this owner relationship.
+
+Labels are unverified display metadata visible to the service. They are never used as authorization keys. Verify the full identifiers, device fingerprints and independent code even when a name looks familiar. The set title is inside the encrypted view and appears after opening a readable set.
+
+### Sharing policy
+
+Choose a concrete environment under **Configuration → Sharing policy**. Use **Apply to** to edit the environment, selected set or individual entry. For a recipient override, use **Recipient access → Manage shares → Sharing policy** beside the set. Each field inherits independently. Entry rules take priority over recipient rules for that set and invitation, then set rules, then the environment. These rules cannot add rights or bypass publication approval.
+
+| Change visible to the recipient | Default |
+| --- | --- |
+| Existing or newly added variable | Automatic |
+| Update to an already shared secret | Automatic |
+| Newly visible secret, including a newly inherited secret | Review |
+
+**Review** withholds the affected entries without blocking other reads. Export is blocked while any entries are withheld. A rename is held for review. Pending items stay withheld across later edits. Explicitly sharing the revision approves **all** current entries covered by the newly selected rights. Use **Pin this revision** for a fixed snapshot. Once superseded it supports reads only.
+
+Publishing from the updated CLI or connected workspace triggers delivery on the owner device after publication. A failed delivery leaves that grant stale. Use **Retry delivery** after one missed revision or explicitly review and refresh a longer gap. Pre-upgrade grants remain manual until explicitly replaced. Use the matching server and migration V19. See the [distribution protocol](../../protocol/configuration-v1.md#managed-distribution).
 
 ### Existing test installation
 

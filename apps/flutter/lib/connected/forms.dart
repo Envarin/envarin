@@ -81,6 +81,44 @@ Future<bool> confirm(
     ) ??
     false;
 
+// A contact card is a routing hint. It carries no keys, bearer token or
+// permission, and it does not replace the independent device-code exchange.
+String contactCard(Json member, String subject) => jsonEncode({
+  'envarin': 1,
+  'subject': subject,
+  'recipient_name': member['name'],
+  'organization_id': member['organizationId'] == ''
+      ? null
+      : member['organizationId'],
+  'organization_name': member['organization'] == ''
+      ? null
+      : member['organization'],
+});
+Json parseContact(String text) {
+  if (text.length > 1024) throw const FormatException();
+  final data = jsonDecode(text);
+  final uuid = RegExp(r'^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$');
+  final name = RegExp(r'^[a-zA-Z0-9][a-zA-Z0-9 _.-]{0,62}$');
+  if (data is! Json ||
+      data['envarin'] != 1 ||
+      data.length != 5 ||
+      !data.containsKey('organization_id') ||
+      !data.containsKey('organization_name') ||
+      data['recipient_name'] is! String ||
+      !name.hasMatch(data['recipient_name']) ||
+      data['subject'] is! String ||
+      !uuid.hasMatch(data['subject']) ||
+      (data['organization_id'] == null) !=
+          (data['organization_name'] == null) ||
+      data['organization_id'] != null &&
+          (data['organization_id'] is! String ||
+              !uuid.hasMatch(data['organization_id']) ||
+              data['organization_name'] is! String ||
+              !name.hasMatch(data['organization_name'])))
+    throw const FormatException();
+  return data;
+}
+
 enum Task {
   name,
   create,
@@ -91,6 +129,7 @@ enum Task {
   delete,
   invite,
   recipient,
+  alias,
 }
 
 Future<Json?> form(
@@ -117,7 +156,7 @@ class _Fields extends StatefulWidget {
 class _FieldsState extends State<_Fields> {
   final key = GlobalKey<FormState>();
   final data = <String, dynamic>{};
-  bool enroll = false, direct = false;
+  bool enroll = false, direct = false, card = false;
   late bool secret = widget.row?['kind'] == 'secret';
   Widget input(
     String field,
@@ -157,7 +196,7 @@ class _FieldsState extends State<_Fields> {
           if (field == 'key' &&
               !RegExp(r'^[A-Za-z_][A-Za-z0-9_]{0,127}$').hasMatch(v))
             return 'Enter a valid environment key.';
-          if (field == 'name' &&
+          if ((field == 'name' || (field == 'alias' && v.isNotEmpty)) &&
               !RegExp(r'^[a-zA-Z0-9][a-zA-Z0-9 _.-]{0,62}$').hasMatch(v))
             return 'Start with a letter or digit. Use up to 63 characters.';
           if (field == 'message' && utf8.encode(v).length > 1024)
@@ -236,6 +275,20 @@ class _FieldsState extends State<_Fields> {
                     hidden: true,
                   ),
               ],
+              if (task == Task.alias) ...[
+                Text(
+                  widget.row!['organization_name'] ?? 'External organization',
+                  style: label,
+                ),
+                input(
+                  'alias',
+                  'Private alias',
+                  initial: widget.row?['organization_alias'],
+                  optional: true,
+                  hint:
+                      'Visible only to this owner relationship. Leave blank to remove the alias.',
+                ),
+              ],
               if (task == Task.name) input('name', 'Name'),
               if (task == Task.recipient) ...[
                 Text(widget.scope!, style: label),
@@ -246,14 +299,41 @@ class _FieldsState extends State<_Fields> {
                 ),
                 CheckboxListTile(
                   contentPadding: EdgeInsets.zero,
-                  title: const Text('Use a direct personal relationship'),
-                  value: direct,
-                  onChanged: (v) => setState(() => direct = v!),
+                  title: const Text('Paste contact details from Envarin'),
+                  value: card,
+                  onChanged: (v) => setState(() => card = v!),
                 ),
+                if (card)
+                  TextFormField(
+                    autocorrect: false,
+                    enableSuggestions: false,
+                    maxLines: 3,
+                    decoration: const InputDecoration(
+                      labelText: 'Contact details',
+                    ),
+                    validator: (v) {
+                      try {
+                        final c = parseContact(v ?? '');
+                        data['contact'] = c;
+                        data['subject'] = c['subject'];
+                        data['organization'] = c['organization_id'];
+                        return null;
+                      } on FormatException {
+                        return 'Paste the complete Envarin contact details.';
+                      }
+                    },
+                  ),
+                if (!card)
+                  CheckboxListTile(
+                    contentPadding: EdgeInsets.zero,
+                    title: const Text('Use a direct personal relationship'),
+                    value: direct,
+                    onChanged: (v) => setState(() => direct = v!),
+                  ),
               ],
-              if (task == Task.recipient || task == Task.invite)
+              if (task == Task.recipient && !card || task == Task.invite)
                 input('subject', 'Keycloak subject UUID'),
-              if (task == Task.recipient && !direct)
+              if (task == Task.recipient && !card && !direct)
                 input('organization', 'Recipient organization UUID'),
               if (delete)
                 Text(

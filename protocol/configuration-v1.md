@@ -15,7 +15,7 @@ A set contains an encrypted title and up to 256 entries. A random 128-bit identi
 | Override | Use the exact replacement, including an empty string | Same |
 | Exclude | Omit | Omit |
 
-Inheritance follows subsequent base changes. The owner sees unset and excluded entries to manage them. A recipient gets a separately sealed view with only the effective entries allowed by the grant. It omits the set title, all other environments and the base document. Disclosing a name or value always requires explicit access. The recipient can retain whatever its device can open.
+Inheritance follows subsequent base changes. The owner sees unset and excluded entries to manage them. A recipient gets a separately sealed view with only the effective entries allowed by the grant. It omits all other environments and the base document. Managed readable views include the encrypted title. Write-only and legacy views omit it. Disclosing a name or value always requires explicit access. The recipient can retain whatever its device can open.
 
 | Right | Effect for this set and the invitation's environment |
 |---|---|
@@ -45,14 +45,31 @@ Each packet uses fresh X-Wing HPKE with HKDF-SHA256, AES-256-GCM by default and 
 ## Consistency and limits
 
 - The server locks the set and checks the next revision and parent digest before appending. Applying a proposal and advancing the head are one transaction. Historical packets are available only to the holder.
-- Every edit makes **all** existing views of this set stale. Publish fresh views explicitly. A replacement grant has a new ID even if the rights are unchanged. Replacing or revoking a grant invalidates its outstanding proposals.
+- Older unpinned views cannot be used after publication. The owner client automatically replaces eligible managed views. Legacy views require an explicit share. A replacement grant has a new ID even if the rights are unchanged. Replacing or revoking a grant invalidates its outstanding proposals.
 - The server sees routing IDs, grant rights, proposal kind, revision metadata, timing and sizes. It enforces membership, activation, expiry and revocation. Signatures protect packet contents. There is no independent history checkpoint to detect a server replaying an older valid history.
-- This experiment uses one owner device and manual grant refresh. The separate recovery demonstration does not recover these sets. Deleting an entry preserves older revisions. Revocation cannot recall earlier copies. Terminal output and process memory can contain plaintext. Use a private test machine and synthetic inputs only.
+- This experiment uses one owner device. Automatic delivery runs on that device. The separate recovery demonstration does not recover these sets. Deleting an entry preserves older revisions. Revocation cannot recall earlier copies. Terminal output and process memory can contain plaintext. Use a private test machine and synthetic inputs only.
 
 ## Re-encrypt a configuration revision
 
-Run `rekey SET REV` as the owner for a new signed revision of the same document. Use `rekey SET REV chacha20` to migrate the owner envelope to ChaCha20-Poly1305. The initial switch requires an owner edit with all-environment scope. Standard change controls, parent checks and publication validation apply. Refresh any revision-specific grants.
+Run `rekey SET REV` as the owner for a new signed revision of the same document. Use `rekey SET REV chacha20` to migrate the owner envelope to ChaCha20-Poly1305. The initial switch requires an owner edit with all-environment scope. Standard change controls, parent checks and publication validation apply. Inspect distribution results and refresh legacy shares.
 
 The signed source suffix `:cc1` selects ChaCha20-Poly1305 for revision packets alone. Edits, reference updates and rollbacks keep the current head's suite. Historical revisions use their original envelopes. Upgrade all readers before migration. Proposals, grants, views and Agent packets retain the existing suite.
 
 Rekeying refreshes the HPKE session with the same enrolled owner public key. It neither replaces that device nor changes a credential stored inside the document. For exposed application credentials, rotate them with their issuing services and publish replacement values.
+
+## Managed distribution
+
+Updated CLI and Flutter clients issue managed grants. The existing view context is unchanged. The owner signs and encrypts two additional kinds of packet with the same packet primitives, separate purposes and the owner device as recipient.
+
+| Purpose | Ordered context |
+| --- | --- |
+| `distribution` | Project ID, environment ID, owner device fingerprint, increasing policy version starting at 1 |
+| `continuation` | The seven view fields, view digest, source revision digest, policy digest, predecessor grant ID or `manual`, `follow` or `pinned`, `clear` or `review` |
+
+The encrypted policy holds independently inheritable flags for variable updates, variable additions, secret updates and secret additions. The first three allow automatic delivery by default. Override order is entry within set, invitation within set, set, environment, built-in defaults. True allows delivery within existing rights. False withholds changes for explicit review. Pinning is a separate choice for each share.
+
+An owner receipt contains the policy version, sealed comparison material for released entries, and any withheld IDs and names. The Rust engine compares **effective recipient projections** including references and applicable defaults. It never uses an entry visible only in another environment as evidence that the recipient already received it. A newly visible secret is withheld by default, including its name. A names-only view does not change just because its hidden value rotated. Renames, reclassification and previously withheld entries require manual review. Removed entries disappear. A fresh explicit share releases the entire current projection within the selected rights. A partial projection cannot be exported.
+
+After a successful publication the owner client checks every updated set, including downstream sets. For each eligible grant, Rust authenticates its previous receipt, the environment policy, the new revision and the provisioned recipient. It uses the original code and rights from the owner-signed receipt and checks the immediate predecessor digest. The server verifies both signatures, current policy and head digests, exact live predecessor and invitation under lock before replacing one grant. Expiry, suspension, revocation and device checks still apply. Pinned older revisions allow reads only. An explicit `share SET REV INVITE CODE RIGHTS [pinned]` replaces any existing grant.
+
+Publication and per-recipient delivery are separate transactions. A pending change has no delivery. An interrupted or unsupported publisher leaves older unpinned views unreadable. Retry a one-revision gap or use explicit sharing. Neither the server nor the CI refresh Agent has general owner signing authority. Distribution events are permanent witness records. Operators see routing, versions, delivery mode and whether review is needed. Clients still depend on server freshness between independent witness checks. This proof of concept does not provide an offline rollback checkpoint for every owner session.

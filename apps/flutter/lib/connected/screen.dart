@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'package:envarin_crypto/account.dart';
+import 'package:envarin_crypto/distribution.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
@@ -12,6 +13,7 @@ import 'workspace.dart';
 import 'forms.dart';
 
 part 'sharing.dart';
+part 'policy.dart';
 
 enum PageId {
   identities('Relationships', LucideIcons.contact),
@@ -229,6 +231,19 @@ class _ConnectedState extends State<ConnectedScreen>
         sets.where((s) => s['id'] == previous).firstOrNull ?? sets.first;
     final head = await ws.head(pid, selected['id'], revision: selected['head']);
     final data = ws.view(head, env);
+    selected['title'] = data['title'];
+    if (sets.length > 1) {
+      final peers = {
+        for (final d in await ws.peers(selected['id'])) d['set']: d,
+      };
+      for (final s in sets) {
+        if (s == selected) continue;
+        final d = peers[s['id']];
+        if (d == null || d['project'] != pid || d['revision'] != s['head'])
+          throw const Failure(409);
+        s['title'] = ws.view(d, env)['title'];
+      }
+    }
     doc = head;
     view = data;
   }
@@ -346,6 +361,15 @@ class _ConnectedState extends State<ConnectedScreen>
     notice = result['status'] == 'pending'
         ? 'Submitted for approval. The active revision is unchanged.'
         : 'Saved revision ${result["revision"]}.';
+    final summary = result['distribution'];
+    if (summary != null) {
+      notice =
+          '$notice  ${summary["refreshed"]} shares refreshed. ${summary["review"]} need review.';
+      if (summary['failed'] > 0) {
+        problem =
+            '$notice  ${summary["failed"]} refreshes failed. Check Recipient access before deploying.';
+      }
+    }
     await loadConfig();
   }
 
@@ -712,6 +736,15 @@ class _ConnectedState extends State<ConnectedScreen>
     ],
     if (page == PageId.devices) ...[
       ...identityDetails(),
+      Align(
+        alignment: Alignment.centerLeft,
+        child: action(
+          LucideIcons.pencil,
+          'Name this device',
+          () => run(labelDevice),
+        ),
+      ),
+      const SizedBox(height: 12),
       const Text(
         'Revoking a device blocks future server access. Existing local copies are unaffected.',
         style: small,
@@ -755,12 +788,12 @@ class _ConnectedState extends State<ConnectedScreen>
                         }),
                 ),
                 PageId.devices => tile(
-                  r['current']
-                      ? 'Current device'
-                      : r['revoked']
-                      ? 'Revoked device'
-                      : 'Enrolled device',
-                  r['fingerprint'],
+                  '${r["name"] == "" ? "Device" : r["name"]}  ·  ${r["current"]
+                      ? "Current"
+                      : r["revoked"]
+                      ? "Revoked"
+                      : "Enrolled"}',
+                  '${r["id"]}  ·  ${r["fingerprint"]}',
                   LucideIcons.laptop,
                   trailing: r['revoked']
                       ? null
@@ -841,14 +874,18 @@ class _ConnectedState extends State<ConnectedScreen>
               'Invite recipient',
               () => run(inviteRecipient),
             ),
+          if (env != 'base')
+            action(
+              LucideIcons.slidersHorizontal,
+              'Sharing policy',
+              () => run(() => policy()),
+            ),
           if (sets.isNotEmpty)
             chooser('Set', doc?['set'], [
               for (final s in sets)
                 (
                   s['id'] as String,
-                  s['id'] == doc?['set']
-                      ? view!['title'] as String
-                      : '${s["id"].substring(0, 8)}  ·  r${s["head"]}',
+                  '${s["title"]}  ·  ${s["id"].substring(0, 8)}',
                 ),
             ], (v) => run(() => loadConfig(set: v))),
           action(LucideIcons.plus, 'New set', () => run(() => create('set'))),

@@ -122,8 +122,9 @@ extension Access on ConnectedWorkspace {
     String set,
     int revision,
     Set<String> rights,
-    String code,
-  ) async {
+    String code, {
+    bool pinned = false,
+  }) async {
     if (!validRights(rights) ||
         row['state'] != 'active' ||
         row['outgoing'] != true)
@@ -132,21 +133,12 @@ extension Access on ConnectedWorkspace {
     final doc = await head(row['project_id'], set, revision: revision);
     final record = await evidence(row);
     final scope = (rights.toList()..sort()).join(',');
-    final grant = _identifier();
-    final packet = _sign(
-      () => _keys!.config({
-        'type': 'share',
-        'head': doc,
-        'access': {'record': record, 'expected': code},
-        'rights': scope,
-        'grant': grant,
-      }),
+    await distribution.share(
+      doc,
+      {'record': record, 'expected': code},
+      scope,
+      pinned: pinned,
     );
-    final result = await _request('PUT', 'sets/$set/grants/$invite', packet);
-    if (result['grant'] != grant ||
-        result['revision'] != revision ||
-        result['rights'] != scope)
-      throw const Failure(409);
     _verified[invite] = code;
   }
 

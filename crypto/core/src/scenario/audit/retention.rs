@@ -84,6 +84,7 @@ impl History {
                     | "secret-rotation"
                     | "workload-trust"
                     | "fleet-trust"
+                    | "distribution"
             )
         {
             self.live.push(Leaf {

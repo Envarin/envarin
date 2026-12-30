@@ -5,6 +5,7 @@ mod agent;
 pub(crate) use agent::trust::process as agent_request;
 mod ci;
 mod deployment;
+mod distribution;
 mod fleet;
 mod governance;
 mod inventory;
@@ -503,6 +504,9 @@ struct Replacement {
 #[derive(Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 enum Command {
+    Distribution {
+        request: Box<distribution::Request>,
+    },
     Rotation {
         request: Box<rotation::Request>,
     },
@@ -609,6 +613,7 @@ pub(super) fn execute(operation: &Value, h: &Holder, root: &PublicKeys) -> Resul
 impl Command {
     fn execute(self, h: &Holder, root: &PublicKeys) -> Result<Value> {
         match self {
+            Self::Distribution { request } => request.execute(h, root),
             Self::Rotation { request } => request.execute(h),
             Self::Inventory {
                 project,
@@ -669,7 +674,9 @@ impl Command {
                         && rights_valid(&view.context[5])
                         && view.context[5].split(',').any(|r| r == "export"),
                 )?;
-                Ok(json!({"values":deployment::values(&view.open(h,"view")?)?}))
+                let data: Value = view.open(h, "view")?;
+                ensure(data.get("incomplete").is_none())?;
+                Ok(json!({"values":deployment::values(&data)?}))
             }
             Self::New {
                 project,

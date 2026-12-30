@@ -33,7 +33,7 @@ reviews INVITE | review-change INVITE CODE CHANGE
 vote-change INVITE CODE CHANGE RECEIPT approve|reject
 rollback SET REV OLDER_REV
 rekey SET REV [chacha20]
-share SET REV INVITE CODE RIGHTS | grants SET | unshare SET INVITE
+share SET REV INVITE CODE RIGHTS [pinned] | grants SET | unshare SET INVITE
 read-set SET INVITE CODE [--reveal]
 propose SET INVITE CODE config|secret ENTRY
 pending SET | inspect SET PROPOSAL CODE [--reveal]
@@ -52,7 +52,7 @@ fleet-rollout SET ENV GROUP BASELINE CANARIES BATCH SOAK_SECONDS TIMEOUT_SECONDS
 fleet-request SET ENV ROLLOUT FILE | fleet-authorize SET ENV ROLLOUT PERMIT_FILE
 fleet-health SET ENV|all | fleet-export SET ENV ROLLOUT TARGET SIGNED_FILE
 fleet-control SET ENV pause|resume|cancel ROLLOUT HEAD
-Use the UUID of an environment or the literal base. Refresh shares after each edit.
+Use the UUID of an environment or the literal base. New shares follow the environment distribution policy. Explicit sharing approves all current entries within the chosen rights.
 ''';
 
 String _identifier() => newIdentifier();
@@ -95,13 +95,14 @@ extension Configuration on Administration {
     if (words.isEmpty ||
         reveal && !['view', 'read-set', 'inspect'].contains(words.first))
       return _configurationHelp;
+    String? commandPassword;
     Future<Json> local(String type, Json data, [String? unlock]) async {
       if (_identity == null) throw StateError('Choose a device first');
       return _vault(
         _directory!,
         _label!,
         'project',
-        unlock ?? prompt('Device password: '),
+        commandPassword = unlock ?? prompt('Device password: '),
         'config',
         {
           'operation': {'type': type, ...data},
@@ -109,6 +110,10 @@ extension Configuration on Administration {
       );
     }
 
+    final distribution = Distribution(
+      api,
+      (request) => local('distribution', {'request': request}, commandPassword),
+    );
     Future<Json> head(
       String set, {
       String? expected,
@@ -150,7 +155,9 @@ extension Configuration on Administration {
       // Validation diagnostics must never be submitted as a change.
       if (batch['status'] == 'blocked') return batch;
       try {
-        return await api('PUT', path, batch);
+        return await distribution.published(
+          await api('PUT', path, batch) as Json,
+        );
       } on ApiError catch (e) {
         if (e.status != 428 || e.details == null) rethrow;
         final policy = e.details!;
@@ -183,7 +190,9 @@ extension Configuration on Administration {
             'organization': policy['organization'],
           'reviewers': reviewers,
         });
-        return api('PUT', path, {...batch, 'governance': notes});
+        return distribution.published(
+          await api('PUT', path, {...batch, 'governance': notes}) as Json,
+        );
       }
     }
 
@@ -439,7 +448,9 @@ extension Configuration on Administration {
                 'packet': data['packet'],
               })
             : null;
-        return api('POST', 'sets/$set/changes/$id/publish', release);
+        return distribution.published(
+          await api('POST', 'sets/$set/changes/$id/publish', release) as Json,
+        );
       case ['cancel-change', final set, final id]:
         return api('DELETE', 'changes/sets/$set/$id');
       case ['change', final set, final id]:
@@ -1033,20 +1044,22 @@ extension Configuration on Administration {
         });
         return {'revision': doc['revision'], 'environment': env, ...data};
       case [
-        'share',
-        final set,
-        final rev,
-        final invite,
-        final code,
-        final rights,
-      ]:
-        final packet = await local('share', {
-          'head': await head(set, expected: rev),
-          'access': await access(invite, code),
-          'rights': (rights.split(',')..sort()).join(','),
-          'grant': _identifier(),
-        });
-        return api('PUT', 'sets/$set/grants/$invite', packet);
+            'share',
+            final set,
+            final rev,
+            final invite,
+            final code,
+            final rights,
+            ...final options,
+          ]
+          when options.isEmpty ||
+              (options.length == 1 && options.single == 'pinned'):
+        return distribution.share(
+          await head(set, expected: rev),
+          await access(invite, code),
+          (rights.split(',')..sort()).join(','),
+          pinned: options.isNotEmpty,
+        );
       case ['unshare', final set, final invite]:
         return api('DELETE', 'sets/$set/grants/$invite');
       case ['grants', final set]:

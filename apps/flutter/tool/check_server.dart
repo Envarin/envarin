@@ -155,7 +155,18 @@ Future<void> exerciseSharing(
     check((await partner.accessList()).isEmpty);
     Future<Json> find(ConnectedWorkspace actor) async =>
         (await actor.accessList()).singleWhere((r) => r['id'] == invitation);
+    await recipient.nameDevice('Deployment laptop');
     await recipient.acceptAccess(await find(recipient));
+    await owner.alias(invitation, 'Operations team');
+    final contact = (await owner.contacts()).single;
+    check(
+      contact['recipient_name'] == 'External' &&
+          contact['organization_alias'] == 'Operations team',
+    );
+    check((await find(owner))['device_name'] == 'Deployment laptop');
+    check((await find(recipient))['organization_alias'] == null);
+    await denied(recipient.alias(invitation, 'Spoof'), 403);
+    await denied(recipient.distribution.settings(project, env), 403);
     final incoming = await find(recipient);
     final code = recipient.review(await recipient.evidence(incoming));
     final accepted = await find(owner);
@@ -168,6 +179,24 @@ Future<void> exerciseSharing(
     await recipient.transition(await find(recipient), 'receive', code);
     final outgoing = await find(owner), active = await find(recipient);
     check(active['state'] == 'active' && outgoing['state'] == 'active');
+    final queue =
+        await owner.api.request(
+              'GET',
+              '/v1/access-reviews/$env',
+              relationship: owner.relationship,
+            )
+            as List;
+    check(
+      queue.any(
+        (r) => r['category'] == 'user' && r['display_name'] == 'External',
+      ),
+    );
+    check(
+      queue.any(
+        (r) =>
+            r['category'] == 'organization' && r['display_name'] == 'Supplier',
+      ),
+    );
     await denied(partner.received(active), 403);
     await denied(owner.received(active), 403);
     await denied(owner.share(outgoing, set, 2, {'secret.read'}, phrase()), 460);
@@ -233,12 +262,12 @@ Future<void> exerciseSharing(
       'value': 'updated-test-value',
     }, '');
     check(
-      (await latest())['stale'] == true &&
-          (await owner.grants(set)).single['stale'] == true,
+      (await latest())['stale'] == false &&
+          (await owner.grants(set)).single['revision'] == 3,
     );
     await denied(recipient.readShared(active, before), 409);
     await denied(owner.share(outgoing, set, 2, {'secret.read'}, code), 409);
-    await owner.share(outgoing, set, 3, {'secret.read'}, code);
+
     final shared = await latest();
     check(
       (await recipient.readShared(
@@ -248,6 +277,15 @@ Future<void> exerciseSharing(
           ))['value'] ==
           'updated-test-value',
     );
+    await exerciseDistribution(
+      owner,
+      recipient,
+      project,
+      env,
+      outgoing,
+      active,
+      code,
+    );
     await owner.revokeAccess(outgoing);
     await denied(recipient.received(active), 403);
     await denied(recipient.readShared(active, shared), 403);
@@ -255,4 +293,121 @@ Future<void> exerciseSharing(
     partner.close();
     recipient.close();
   }
+}
+
+Future<void> exerciseDistribution(
+  ConnectedWorkspace owner,
+  ConnectedWorkspace recipient,
+  String project,
+  String env,
+  Json outgoing,
+  Json active,
+  String code,
+) async {
+  final set = await owner.createSet(project, 'Portal API');
+  Future<Json> current() => owner.head(project, set);
+  Future<Json> grant() async => (await owner.grants(set)).single;
+  Future<Json> received() async =>
+      (await recipient.received(active)).singleWhere((g) => g['set_id'] == set);
+  Future<List> read() async =>
+      (await recipient.readShared(active, await received()))['entries'];
+  Future<void> change(String name, String value, {bool secret = false}) async {
+    final head = await current();
+    final rows = owner.view(head, env)['entries'] as List;
+    final entry = rows.where((r) => r['name'] == name).firstOrNull;
+    final result = await owner.edit(head, {
+      if (entry == null) ...{
+        'action': 'add',
+        'kind': secret ? 'secret' : 'config',
+        'name': name,
+      } else ...{
+        'action': 'replace',
+        'entry': entry['id'],
+      },
+      'environment': env,
+      'value': value,
+    }, '');
+    check(
+      result['distribution']?['failed'] == null ||
+          result['distribution']['failed'] == 0,
+    );
+  }
+
+  Future<void> approve({bool pinned = false}) async => owner.share(
+    outgoing,
+    set,
+    (await current())['revision'],
+    {'config.read', 'secret.read', 'export'},
+    code,
+    pinned: pinned,
+  );
+  await change('TIMEOUT', '30');
+  await approve();
+  final prior = await received();
+  await denied(recipient.distribution.receipt(set, prior['id']), 403);
+  final previous = await grant();
+  await change('TIMEOUT', '60');
+  check((await read()).single['value'] == '60');
+  await denied(recipient.readShared(active, prior), 409);
+  await denied(owner.distribution.renew(await current(), previous), 403);
+  await change('PORT', '8443');
+  check((await read()).length == 2);
+  await change('TOKEN', 'new-private-value', secret: true);
+  check((await read()).length == 2 && (await grant())['pending'] == true);
+  final held = (await grant())['id'];
+  final receipt = await owner.distribution.receipt(set, held);
+  check(
+    !jsonEncode(receipt).contains('TOKEN') &&
+        !jsonEncode(receipt).contains('new-private-value'),
+  );
+  check(
+    (await owner.distribution.pending(await current(), held)).single == 'TOKEN',
+  );
+  await denied(
+    recipient.api.request(
+      'GET',
+      '/v1/sets/$set/grants/${active["id"]}/export',
+      relationship: recipient.relationship,
+    ),
+    409,
+  );
+  await change('TIMEOUT', '90');
+  check((await read()).length == 2 && (await grant())['pending'] == true);
+  await approve();
+  check((await read()).length == 3);
+  final book = await owner.distribution.settings(project, env);
+  book['rules']['environment'] = {'secret_updates': false, 'new_secrets': true};
+  await owner.distribution.save(project, env, book);
+  await denied(owner.distribution.save(project, env, book), 409);
+  await change('TOKEN', 'rotation', secret: true);
+  check((await read()).length == 2);
+  await change('SECOND', 'newest', secret: true);
+  check(
+    (await read()).any((r) => r['name'] == 'SECOND') &&
+        !(await read()).any((r) => r['name'] == 'TOKEN'),
+  );
+  final newer = await owner.distribution.settings(project, env);
+  newer['rules']['sets'][set] = {'new_secrets': false};
+  newer['rules']['recipients']['$set/${active["id"]}'] = {
+    'variable_updates': false,
+  };
+  final row = (await read()).singleWhere((r) => r['name'] == 'TIMEOUT');
+  newer['rules']['entries']['$set/${row["id"]}'] = {'variable_updates': true};
+  await owner.distribution.save(project, env, newer);
+  await change('TIMEOUT', '120');
+  await change('PORT', '443');
+  await change('THIRD', 'withheld', secret: true);
+  check(
+    (await read()).length == 2 &&
+        (await read()).any((r) => r['value'] == '120'),
+  );
+  await approve(pinned: true);
+  final fixed = await received();
+  await change('TIMEOUT', '180');
+  check(
+    (await received())['revision'] == fixed['revision'] &&
+        (await read()).any((r) => r['value'] == '120'),
+  );
+  await owner.unshare(set, outgoing);
+  await denied(recipient.readShared(active, fixed), 403);
 }

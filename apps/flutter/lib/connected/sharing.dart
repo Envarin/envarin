@@ -1,8 +1,107 @@
 part of 'screen.dart';
 
-String _route(Json row) => '${row["project"]}  /  ${row["environment"]}';
+String _route(Json row) => [
+  if (row['owner_name'] != null) row['owner_name'],
+  row['project'],
+  row['environment'],
+].join('  /  ');
+String _organization(Json row) {
+  if (row['organization_id'] == null) return 'Direct relationship';
+  final name = row['organization_name'] ?? 'External organization';
+  return row['organization_alias'] == null
+      ? name
+      : '${row["organization_alias"]} ($name)';
+}
+
+String _person(Json row) => [
+  row['recipient_name'] ??
+      (row['outgoing'] == false ? 'Your invitation' : 'Awaiting acceptance'),
+  _organization(row),
+  if (row['device_name'] != null) row['device_name'],
+].join('  ·  ');
+
 String _target(Json row) =>
-    'Subject  ·  ${row["subject"]}\nOrganization  ·  ${row["organization_id"] ?? "Direct relationship"}';
+    '${_person(row)}\nSubject  ·  ${row["subject"]}\nOrganization  ·  ${row["organization_id"] ?? "Direct relationship"}';
+
+class ContactPicker extends StatefulWidget {
+  final List<Json> contacts;
+  final String scope;
+  const ContactPicker(this.contacts, this.scope, {super.key});
+  @override
+  State<ContactPicker> createState() => _ContactPickerState();
+}
+
+class _ContactPickerState extends State<ContactPicker> {
+  String query = '';
+  @override
+  Widget build(BuildContext context) {
+    final matches = widget.contacts
+        .where((r) => _target(r).toLowerCase().contains(query))
+        .toList();
+    return AlertDialog(
+      title: const Text('Choose recipient'),
+      scrollable: true,
+      content: SizedBox(
+        width: 510,
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Text(widget.scope, style: label),
+            const SizedBox(height: 8),
+            const Text(
+              'Your members and known recipients. Check the relationship and full IDs before inviting.',
+              style: small,
+            ),
+            const SizedBox(height: 16),
+            TextField(
+              autocorrect: false,
+              decoration: const InputDecoration(
+                labelText: 'Search by name, organization or ID',
+                prefixIcon: Icon(LucideIcons.search),
+              ),
+              onChanged: (v) => setState(() => query = v.trim().toLowerCase()),
+            ),
+            const SizedBox(height: 12),
+            if (matches.isEmpty)
+              const Text('No matching contacts.', style: small),
+            for (final contact in matches.take(30))
+              ListTile(
+                contentPadding: EdgeInsets.zero,
+                leading: const Icon(LucideIcons.user, color: blue),
+                title: Text(_person(contact), style: label),
+                subtitle: Text(
+                  [
+                    contact['subject'],
+                    if (contact['organization_id'] != null)
+                      contact['organization_id'],
+                  ].join('\n'),
+                  style: small,
+                ),
+                onTap: () => Navigator.pop(context, contact),
+              ),
+            if (matches.length > 30)
+              const Text(
+                'Showing the first 30 matches. Refine your search.',
+                style: small,
+              ),
+          ],
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.pop(context),
+          child: const Text('Cancel'),
+        ),
+        OutlinedButton(
+          onPressed: () => Navigator.pop(context, <String, dynamic>{}),
+          child: const Text('Use contact details or IDs'),
+        ),
+      ],
+    );
+  }
+}
+
 String _rights(String raw) =>
     raw.split(',').map((r) => grantLabels[r] ?? r).join('  ·  ');
 
@@ -12,24 +111,71 @@ extension _Sharing on _ConnectedState {
     if (ws.membership!['organizationId'] != '')
       SelectableText('Organization ID  ·  ${ws.organization}', style: small),
     SelectableText('Device ID  ·  ${ws.device}', style: small),
+    const SizedBox(height: 8),
+    Align(
+      alignment: Alignment.centerLeft,
+      child: action(
+        LucideIcons.copy,
+        'Copy contact details',
+        () => run(() async {
+          await Clipboard.setData(
+            ClipboardData(text: contactCard(ws.membership!, subject)),
+          );
+          notice =
+              'Contact details copied. Send these to the owner through a trusted channel.';
+        }),
+      ),
+    ),
     const SizedBox(height: 14),
   ];
 
   Future<void> inviteRecipient() async {
     if (env == 'base') return;
-    final result = await form(
-      context,
-      'Invite recipient',
-      Task.recipient,
-      scope: '${project!["name"]}  /  $scope',
+    final contacts = await ws.contacts();
+    if (!mounted || session == null) return;
+    final target = '${project!["name"]}  /  $scope';
+    final contact = await showDialog<Json>(
+      context: context,
+      builder: (_) => ContactPicker(contacts, target),
     );
-    if (result == null) return;
-    await ws.inviteRecipient(
-      project!['id'],
-      env,
-      result['subject'],
-      organizationId: result['organization'],
-    );
+    if (contact == null || !mounted || session == null) return;
+    if (contact.isEmpty) {
+      final result = await form(
+        context,
+        'Invite recipient',
+        Task.recipient,
+        scope: target,
+      );
+      if (result == null || !mounted || session == null) return;
+      if (result['contact'] != null &&
+          !await confirm(
+            context,
+            'Check supplied details',
+            '$target\n\n${_target(result["contact"])}\n\nNames are supplied by the sender. Confirm the IDs independently.',
+            'Invite',
+          ))
+        return;
+      await ws.inviteRecipient(
+        project!['id'],
+        env,
+        result['subject'],
+        organizationId: result['organization'],
+      );
+    } else {
+      if (!await confirm(
+        context,
+        'Invite recipient?',
+        '$target\n\n${_target(contact)}',
+        'Invite',
+      ))
+        return;
+      await ws.inviteRecipient(
+        project!['id'],
+        env,
+        contact['subject'],
+        organizationId: contact['organization_id'],
+      );
+    }
     await load(PageId.sharing);
     notice =
         'Invitation created. Ask the recipient to accept on the intended device.';
@@ -144,6 +290,8 @@ extension _Sharing on _ConnectedState {
           'revision': set['head'],
           'title': title,
           'grant': grant,
+          if (grant?['pending'] == true && grant?['stale'] == false)
+            'pendingNames': await ws.distribution.pending(doc, grant!['id']),
         });
       }
     } else {
@@ -157,10 +305,11 @@ extension _Sharing on _ConnectedState {
   Future<void> shareSet(Json row, Json item) async {
     final record = await ws.evidence(row);
     if (!mounted || session == null) return;
-    final selection = await showDialog<({String code, Set<String> rights})>(
-      context: context,
-      builder: (_) => GrantDialog(row, record, item, ws.verifiedCode(row)),
-    );
+    final selection =
+        await showDialog<({String code, Set<String> rights, bool pinned})>(
+          context: context,
+          builder: (_) => GrantDialog(row, record, item, ws.verifiedCode(row)),
+        );
     if (selection == null) return;
     await ws.share(
       row,
@@ -168,6 +317,7 @@ extension _Sharing on _ConnectedState {
       item['revision'],
       selection.rights,
       selection.code,
+      pinned: selection.pinned,
     );
     await manage(row);
     notice =
@@ -263,6 +413,7 @@ extension _Sharing on _ConnectedState {
       SelectableText(_target(selected), style: small),
       const SizedBox(height: 16),
       if (receivedGrant != null) ...[
+        if (view?['title'] != null) Text(view!['title'], style: label),
         SelectableText('Set  ·  ${receivedGrant!["set_id"]}', style: small),
         const SizedBox(height: 12),
         panel(
@@ -300,7 +451,8 @@ extension _Sharing on _ConnectedState {
   Widget shareCard(Json row, Json item) {
     final outgoing = row['outgoing'] as bool;
     final Json? grant = outgoing ? item['grant'] : item;
-    final stale = grant?['stale'] == true;
+    final pinned = grant?['mode'] == 'pinned';
+    final stale = grant?['stale'] == true && !pinned;
     final readable =
         grant != null &&
         (grant['rights'] as String)
@@ -323,6 +475,16 @@ extension _Sharing on _ConnectedState {
               grant == null ? 'Not shared' : _rights(grant['rights']),
               style: small,
             ),
+            if (pinned)
+              Text(
+                'Pinned at revision ${grant!["revision"]}. Later revisions require a new share.',
+                style: small,
+              ),
+            if (item['pendingNames'] != null)
+              Text(
+                'Awaiting review  ·  ${(item["pendingNames"] as List).join(", ")}',
+                style: const TextStyle(color: Color(0xff9a5c14)),
+              ),
             if (stale)
               Text(
                 outgoing
@@ -340,12 +502,35 @@ extension _Sharing on _ConnectedState {
                     LucideIcons.share2,
                     grant == null
                         ? 'Share set'
-                        : stale
+                        : item['pendingNames'] != null
+                        ? 'Review entries'
+                        : stale || pinned
                         ? 'Refresh share'
                         : 'Change permissions',
                     () => run(() => shareSet(row, item)),
                     primary: true,
                   ),
+                  action(
+                    LucideIcons.slidersHorizontal,
+                    'Sharing policy',
+                    () => run(() => policy(recipient: row, item: item)),
+                  ),
+                  if (stale &&
+                      grant?['mode'] == 'follow' &&
+                      grant!['revision'] + 1 == item['revision'])
+                    action(
+                      LucideIcons.refreshCw,
+                      'Retry delivery',
+                      () => run(() async {
+                        final head = await ws.head(
+                          row['project_id'],
+                          item['set_id'],
+                          revision: item['revision'],
+                        );
+                        await ws.distribution.renew(head, grant);
+                        await manage(row);
+                      }),
+                    ),
                   if (grant != null)
                     action(
                       LucideIcons.ban,
@@ -416,9 +601,19 @@ extension _Sharing on _ConnectedState {
               ],
             ),
             const SizedBox(height: 10),
-            SelectableText(
-              'Invitation  ·  ${row["id"]}\n${_target(row)}',
-              style: small,
+            Text(_person(row), style: label),
+            ExpansionTile(
+              tilePadding: EdgeInsets.zero,
+              childrenPadding: const EdgeInsets.only(bottom: 10),
+              expandedAlignment: Alignment.centerLeft,
+              dense: true,
+              title: const Text('Technical identifiers', style: small),
+              children: [
+                SelectableText(
+                  'Invitation  ·  ${row["id"]}\n${_target(row)}\nProject  ·  ${row["project_id"]}\nEnvironment  ·  ${row["environment_id"]}',
+                  style: small,
+                ),
+              ],
             ),
             if (!ended) ...[
               const SizedBox(height: 12),
@@ -465,6 +660,12 @@ extension _Sharing on _ConnectedState {
                     if (outgoing && state == 'provisioned')
                       const Text('Waiting for acknowledgment', style: small),
                   ],
+                  if (outgoing && row['organization_id'] != null)
+                    action(
+                      LucideIcons.pencil,
+                      'Organization alias',
+                      () => run(() => aliasOrganization(row)),
+                    ),
                   if (outgoing)
                     action(
                       LucideIcons.ban,
@@ -496,7 +697,7 @@ class _Binding extends StatelessWidget {
   Widget build(BuildContext context) {
     final b = record['binding'] as List;
     return SelectableText(
-      '${_route(row)}\nProject  ·  ${b[0]}\nEnvironment  ·  ${b[1]}\nInvitation  ·  ${b[3]}\n${_target(row)}\nRecipient device  ·  ${b[9]}',
+      '${_route(row)}\nProject  ·  ${b[0]}\nEnvironment  ·  ${b[1]}\nInvitation  ·  ${b[3]}\n${_target(row)}\nRecipient device  ·  ${b[9]}\nRecipient fingerprint  ·  ${b[10]}\nOwner fingerprint  ·  ${b[2]}',
       style: small.copyWith(height: 1.55),
     );
   }
@@ -611,6 +812,7 @@ class _GrantDialogState extends State<GrantDialog> {
   String input = '';
   // Every new grant needs an explicit choice, including revision refreshes.
   final rights = <String>{};
+  late bool pinned = widget.item['grant']?['mode'] == 'pinned';
   @override
   Widget build(BuildContext context) => AlertDialog(
     title: Text('Share ${widget.item["title"]}'),
@@ -630,6 +832,26 @@ class _GrantDialogState extends State<GrantDialog> {
             Text(
               'Revision ${widget.item["revision"]}  ·  Replaces earlier permissions',
               style: label,
+            ),
+            if (widget.item['pendingNames'] != null)
+              Text(
+                'Review these entries before including them  ·  ${(widget.item["pendingNames"] as List).join(", ")}',
+                style: label,
+              ),
+            const Text(
+              'This approves all current entries covered by the rights you select, including any withheld entries.',
+              style: small,
+            ),
+            CheckboxListTile(
+              contentPadding: EdgeInsets.zero,
+              dense: true,
+              title: const Text('Pin this revision'),
+              subtitle: const Text(
+                'Leave off to follow the sharing policy. Older pinned revisions are read only.',
+                style: small,
+              ),
+              value: pinned,
+              onChanged: (v) => setState(() => pinned = v!),
             ),
             for (final permission in grantLabels.entries)
               CheckboxListTile(
@@ -656,7 +878,7 @@ class _GrantDialogState extends State<GrantDialog> {
                       }),
               ),
             const Text(
-              'Export requires both read permissions. Proposals and exports use the CLI. A new revision requires a fresh share.',
+              'Export requires both read permissions. Proposals and exports use the CLI. Incomplete shares cannot be exported.',
               style: small,
             ),
           ],
@@ -675,6 +897,7 @@ class _GrantDialogState extends State<GrantDialog> {
                   Navigator.pop(context, (
                     code: widget.verified ?? input,
                     rights: Set<String>.of(rights),
+                    pinned: pinned,
                   ));
               }
             : null,

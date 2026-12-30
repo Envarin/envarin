@@ -329,7 +329,8 @@ impl Account {
                 match operation["type"].as_str() {
                     Some("show" | "read")
                         if operation["reveal"] == json!(reveal_entry.is_some()) => {}
-                    Some("edit" | "new" | "governance" | "share") if reveal_entry.is_none() => (),
+                    Some("edit" | "new" | "governance" | "share" | "distribution")
+                        if reveal_entry.is_none() => {}
                     _ => return Err(Error::Denied),
                 }
                 let view =
