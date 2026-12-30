@@ -1,5 +1,7 @@
 import 'package:envarin_crypto/lease_profile.dart';
 import 'dart:convert';
+import 'package:envarin_formats/envarin_formats.dart';
+import 'package:envarin_lab/connected/import_preview.dart';
 import 'package:envarin_crypto/rotation_channel.dart';
 import 'dart:typed_data';
 import 'package:envarin_formats/schema.dart';
@@ -18,6 +20,103 @@ import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 
 void main() {
+  test(
+    'literal import preserves values and rejects ambiguous lines without echoing',
+    () {
+      final fixture = {
+        'A': '',
+        'B': "one\\two'\n#comment",
+        'C': '  = #  ',
+        'D': '☃',
+      };
+      expect(parseEnvironment(renderExport(fixture, 'dotenv')), fixture);
+      expect(
+        parseEnvironment('# heading\r\nA="test"\r\nB= #two ', docker: true),
+        {'A': '"test"', 'B': ' #two '},
+      );
+      for (final value in [
+        'A=x\nA=y',
+        'bad-name=0',
+        'A="unterminated',
+        'A=${r"$"}{X}',
+        'A=\x00',
+        'A=x # comment',
+        'A=${"x" * maxImportBytes}',
+        '${"X" * 129}=1',
+      ]) {
+        expect(() => parseEnvironment(value), throwsA(isA<ImportProblem>()));
+      }
+    },
+  );
+
+  testWidgets(
+    'bulk preview defaults to secrets, skips replacement and blocks references',
+    (tester) async {
+      final rows = previewImport(
+        {'NEW': 'do-not-show', 'OLD': '', 'LINKED': 'do-not-show'},
+        [
+          {'name': 'OLD', 'kind': 'config', 'origin': 'base', 'id': 'old'},
+          {'name': 'LINKED', 'kind': 'secret', 'reference': 'link'},
+        ],
+      );
+      expect(importChange('env', rows)['entries'].single['kind'], 'secret');
+      await tester.pumpWidget(
+        MaterialApp(home: Scaffold(body: ImportDialog('Test', rows))),
+      );
+      expect(find.textContaining('do-not-show'), findsNothing);
+      expect(find.textContaining('Empty value'), findsOneWidget);
+      await tester.tap(find.text('OLD'));
+      await tester.pumpAndSettle();
+      expect(find.text('Review 2 changes'), findsOneWidget);
+      final batch = importChange('env', rows);
+      expect(batch['entries'].last, {
+        'entry': 'old',
+        'value': '',
+        'name': 'OLD',
+        'kind': 'config',
+      });
+      expect(jsonEncode(batch), isNot(contains('LINKED')));
+    },
+  );
+
+  testWidgets(
+    'shared comparison distinguishes empty, unknown and changed without showing secret data',
+    (tester) async {
+      await tester.pumpWidget(
+        const MaterialApp(
+          home: Scaffold(
+            body: SharedComparison(
+              {'environment': 'Production'},
+              {'environment': 'Staging'},
+              8,
+              [
+                {
+                  'name': 'TOKEN',
+                  'status': 'changed',
+                  'before': {'kind': 'secret', 'origin': 'override'},
+                  'left': 'sensitive',
+                },
+                {
+                  'name': 'URL',
+                  'status': 'unknown',
+                  'after': {'kind': 'config', 'origin': 'base'},
+                  'right': '',
+                },
+              ],
+            ),
+          ),
+        ),
+      );
+      expect(find.textContaining('sensitive'), findsNothing);
+      expect(find.textContaining('Empty'), findsOneWidget);
+      expect(find.text('Value changed'), findsOneWidget);
+      await tester.enterText(find.byType(TextField), 'token');
+      await tester.pump();
+      expect(find.text('URL'), findsNothing);
+      await tester.pumpWidget(const SizedBox());
+    },
+  );
+
   const subject = '00000000-0000-4000-8000-000000000007';
   String bytes(int n) => base64.encode(List.filled(n, 3));
   final signing = {'ed25519': bytes(32), 'ml_dsa_65': bytes(1952)};
@@ -2830,15 +2929,19 @@ void main() {
       isNull,
     );
     expect(option('Export configuration').onChanged, isNull);
+    await tap('Compare secrets without reading values');
+    expect(option('See secret names').value, isTrue);
+    await tap('See secret names');
+    expect(option('Compare secrets without reading values').value, isFalse);
     await tap('Delegate updates to lab-agent');
     await tap('Pin this revision');
     expect(find.text('Delegate updates to lab-agent'), findsNothing);
     await tap('Pin this revision');
     expect(option('Delegate updates to lab-agent').value, isFalse);
     await tap('Delegate updates to lab-agent');
-    await tap('See secret names only');
+    await tap('See secret names');
     await tap('Read secret names and values');
-    expect(option('See secret names only').value, isFalse);
+    expect(option('See secret names').value, isFalse);
     await tap('Read variables');
     await tap('Export configuration');
     expect(option('Export configuration').value, isTrue);

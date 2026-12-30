@@ -20,7 +20,18 @@ The launcher builds the clients using a temporary environment file. It serves th
 4. **Members** lets owners invite a Keycloak subject or suspend a member. The recipient can accept from **Relationships**. A membership alone does not grant an owner’s project keys. **Devices** lists enrolled devices and permits revocation. Revocation does not erase existing copies.
 5. The local session ends on expiry, explicit exit or reload. The Keycloak browser session can remain active. Sign in again and reselect your device. Each selected relationship is tied to one access token.
 
-The connected UI manages owner-held sets. It signs encrypted changes locally, detects stale revisions and can submit changes that require approval. Use the CLI for recipient change proposals, plaintext file exports and additional device creation. A fresh device does not automatically acquire another device’s encrypted sets. Back up the encrypted file and both passwords separately before relying on an identity. This preview has no lost-device recovery UI.
+The connected UI manages owner-held sets. It signs encrypted changes locally, detects stale revisions and can submit changes that require approval. Use the CLI for recipient change proposals and additional device creation. A fresh device does not automatically acquire another device’s encrypted sets. Back up the encrypted file and both passwords separately before relying on an identity. This preview has no lost-device recovery UI.
+
+### Import, compare and export a service
+
+Use matching builds and server schema V23. For a first rehearsal use two environments in one set and the same recipient relationship and device for both.
+
+1. In **Configuration**, select the destination set and scope. Choose **Import file**. Literal .env accepts UTF-8 assignments, comments on their own lines, quoted multiline values and empty strings. Use Docker mode for literal quotes, spaces or interpolation syntax. No shell is executed. Resolve duplicates before importing. The input limit is 48 KiB and 256 entries. The resulting document and each sealed view must also fit their packet budgets.
+2. Check the names and empty markers locally. New entries start as secrets. Select **Variable** only for ordinary data. Existing entries keep their classification and require an explicit checkbox to replace. Referenced inputs are skipped. Unlisted entries stay in place. Review the affected sets and submit one change through the usual approval policy. A Base change can affect several environments.
+3. Invite the same recipient in each environment. Choose an acceptance window (default 24 hours) and access duration (default 30 days from acceptance). Both memberships must stay active. To change the term, revoke and issue a new invitation. The server keeps earlier deadlines for legacy invitations.
+4. Open **Recipient access → Shared sets → Open set**. Search permitted keys or select **Compare environments**. Both shares must be current, complete, on the same revision and independently verified. An unknown result can mean a missing key, a hidden key or insufficient rights. Empty strings are explicit. A source change alone is distinguished from a value change.
+5. For masked secret comparison grant **Compare secrets without reading values** on both sides. This includes name visibility and requires owner delivery. On a legacy set publish a revision with the updated owner client first. The owner seals a fresh random comparison key into each revision. Only the owner computes HMAC-SHA-256 tags scoped to project, set, revision, recipient membership, device and name. The tags travel inside encrypted views. Rust returns comparison results without the tags. A follow-up delivery can also report a change since the preceding delivery. Names alone grant neither capability. Full readers on both sides can compare locally. A mixed full-read and comparison-only pair returns unknown.
+6. For a local plaintext file use **Export file** on an environment. A recipient needs both read permissions and export in a single current, complete grant. Choose shell, python-dotenv, Docker, kubectl, Ansible or JSON. Desktop creates a new file with owner-only permissions and refuses overwrite. Web reports a download request and cannot confirm the browser saved it. The receipt contains metadata only. File handoff gives no evidence of what is running.
 
 ### Share an environment with a deployment partner
 
@@ -30,7 +41,7 @@ Use separate browser profiles for the three disposable accounts to keep Keycloak
 2. As `lab-owner`, open the project in **Configuration** and select an environment other than Base. Choose **Invite recipient**. Enter the member’s subject and organization IDs, or choose **Use a direct personal relationship** for the personal identity. The first invitation initializes the environment using the current owner device.
 3. As the member, select the intended relationship and **Accept invitation** on the device that should receive the grant. Compare project, environment, invitation, subject, organization and device IDs with the owner over an independent authenticated channel. Exchange and retain the complete 44-character device code there. Stop if anything differs.
 4. As the owner, open **Recipient access**, choose **Verify device** and enter that code. Review **Approve device** and **Provision device** separately. As the member, choose **Receive access** and enter the original code. After locking or switching relationships, use the code from the independent exchange again.
-5. As the owner, choose **Manage shares → Share set** and select permissions explicitly. Try **See secret names only** first. As the member, select **Shared sets → Open set**. Only permitted entries are shown. Change permissions to allow secret reads and reopen the set to try a timed reveal. Proposal and export permissions are usable through the CLI.
+5. As the owner, choose **Manage shares → Share set** and select permissions explicitly. Try **See secret names** first. As the member, select **Shared sets → Open set**. Only permitted entries are shown. Change permissions to allow secret reads and reopen the set to try a timed reveal. The CLI also supports proposal and export permissions.
 6. Change a timeout as the owner. Refresh the member’s view and check the new value. Rotate an already shared password, then introduce another secret. By default the existing password follows publication and the new entry stays hidden. Open **Manage shares → Review entries** as the owner to inspect the withheld names, reselect rights and explicitly release the current set within those rights.
 7. **Stop sharing** revokes one set, while **Revoke invitation** ends access to every set under that invitation. Neither can erase previously obtained data.
 
@@ -42,7 +53,7 @@ Labels are unverified display metadata visible to the service. They are never us
 
 ### Review and publish governed changes
 
-Use matching client and server builds. This workflow is available in the connected web and desktop apps. Use the current V22 schema. Use synthetic data and separate browser profiles for owner and reviewer.
+Use matching client and server builds. This workflow is available in the connected web and desktop apps. Use the current V23 schema. Use synthetic data and separate browser profiles for owner and reviewer.
 
 1. As owner, open a project, choose **Changes**, select a set and choose a policy environment. The pending list and history cover the set across all environments. The environment selector controls which publication rules and reviewers you manage.
 2. Expand **Publication rules** and choose **Add reviewer**. Select a provisioned recipient and confirm the independent device code. Review authority alone does not grant configuration access. The recipient will see commit messages. Keep keys, values and sensitive operational details out of them.
@@ -56,7 +67,7 @@ See the [change control protocol](../../protocol/change-control.md) for signing,
 
 ### Compare revisions and roll back a set
 
-Use **History** on the connected owner device. Open a project and select the set to inspect. Deploy matching client and server builds. Use the current V22 schema.
+Use **History** on the connected owner device. Open a project and select the set to inspect. Deploy matching client and server builds. Use the current V23 schema.
 
 1. Choose a revision and environment on each side under **Compare configurations**. Compare two environments at the same revision, two versions of one environment or any combination in this set. **Swap sides** reverses the direction. Turn off **Differences only** to show matching entries.
 2. The local Rust engine compares effective entries by name and returns change labels and origin information. Both configuration and secret values remain hidden in this view. A rename appears as removal and addition. **Source changed** means the value matches but the origin, entry identity or reference revision changed. Set-wide flags cover changes to entries, links, defaults, schemas, Agent assignments and the title, even when the selected environments look identical.
@@ -119,7 +130,7 @@ Choose a concrete environment under **Configuration → Sharing policy**. Use **
 
 An owner can opt into [unattended redistribution](../../protocol/agent-v1.md#unattended-grant-redistribution) for an individual share. First enroll a dedicated [redistribution Agent](#manage-customer-operated-agents). In **Manage shares**, select the intended Agent by client and binding ID when sharing. Pinning disables delegation. Selecting no Agent uses owner delivery. After a policy change or a new secret review, select the binding again to resume Agent delivery.
 
-Publishing from the updated CLI or connected workspace triggers delivery on the owner device after publication. A failed delivery leaves that grant stale. Use **Retry delivery** after one missed revision or explicitly review and refresh a longer gap. Pre-upgrade grants remain manual until explicitly replaced. Use the matching server with migrations through V22. See the [distribution protocol](../../protocol/configuration-v1.md#managed-distribution).
+Publishing from the updated CLI or connected workspace triggers delivery on the owner device after publication. A failed delivery leaves that grant stale. Use **Retry delivery** after one missed revision or explicitly review and refresh a longer gap. Pre-upgrade grants remain manual until explicitly replaced. Use the matching server with migrations through V23. See the [distribution protocol](../../protocol/configuration-v1.md#managed-distribution).
 
 ### Manage customer-operated Agents
 
@@ -171,7 +182,7 @@ Save the new encrypted workload profile. Publish a new release for each affected
 
 #### Manage customer verifiers and monitor trust
 
-Use the matching V22 server and API grants. Open **Workload identities → Trust monitor** on the owner device. Choose the environment that administers the policy. **Needs attention** includes targets awaiting a proof, past their deadline, suspended or reporting a denial. It also includes independent verifiers with missing, stale or expiring certificate data.
+Use the matching V23 server and API grants. Open **Workload identities → Trust monitor** on the owner device. Choose the environment that administers the policy. **Needs attention** includes targets awaiting a proof, past their deadline, suspended or reporting a denial. It also includes independent verifiers with missing, stale or expiring certificate data.
 
 1. Complete [customer enrollment](../../integrations/protection/VERIFICATION.md) locally. Use **Remote attestation** to pin the verifier signing key and approved static PCRs 0–15. Changing this signer uses the same replacement workflow as changing the device. Confirm both new device keys and the new verifier fingerprint.
 2. Select **Configure verifier** on a confirmed, active policy. Verify the baseline ID and owner contact pin through an independent channel. Enter distinct SHA-256 fingerprints of the two TLS leaf certificates, the listener address and the verifier name from its certificate. Review the paths and peer pins. The app produces public profiles for an ordinary baseline. Use the [controlled update procedure](../../integrations/protection/ROLLOUT.md) for staged baselines.
@@ -183,7 +194,7 @@ Use the matching V22 server and API grants. Open **Workload identities → Trust
 
 ### Monitor and manage secret rotation
 
-Use matching web or desktop, server and Agent builds with schema V22. On the owner device open **Secret rotation** and choose a set and environment. Agent reports refresh every 30 seconds. Stored credentials require an explicit status check.
+Use matching web or desktop, server and Agent builds with schema V23. On the owner device open **Secret rotation** and choose a set and environment. Agent reports refresh every 30 seconds. Stored credentials require an explicit status check.
 
 #### Secrets stored in Envarin
 

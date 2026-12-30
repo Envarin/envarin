@@ -148,6 +148,8 @@ extension _Sharing on _ConnectedState {
       builder: (_) => ContactPicker(contacts, target),
     );
     if (contact == null || !mounted || session == null) return;
+    final terms = await chooseTerms(target);
+    if (terms == null || !mounted || session == null) return;
     if (contact.isEmpty) {
       final result = await form(
         context,
@@ -168,6 +170,8 @@ extension _Sharing on _ConnectedState {
         project!['id'],
         env,
         result['subject'],
+        acceptHours: terms.$1,
+        accessDays: terms.$2,
         organizationId: result['organization'],
       );
     } else {
@@ -182,6 +186,8 @@ extension _Sharing on _ConnectedState {
         project!['id'],
         env,
         contact['subject'],
+        acceptHours: terms.$1,
+        accessDays: terms.$2,
         organizationId: contact['organization_id'],
       );
     }
@@ -194,7 +200,7 @@ extension _Sharing on _ConnectedState {
     if (!await confirm(
       context,
       'Accept invitation?',
-      '${_route(row)}\n\nThis binds the invitation to your current relationship and device. A different device requires a new invitation.\n\nDevice  ·  ${ws.device}',
+      '${_route(row)}\n${_terms(row)}\n\nThis binds the invitation to your current relationship and device. A different device requires a new invitation.\n\nDevice  ·  ${ws.device}',
       'Accept on this device',
     ))
       return;
@@ -311,7 +317,7 @@ extension _Sharing on _ConnectedState {
       shares.addAll(await ws.received(row));
     }
     clear();
-    selectedInvite = row;
+    trackShare(row);
     availableShares.addAll(shares);
   }
 
@@ -367,7 +373,7 @@ extension _Sharing on _ConnectedState {
     }
     final result = await ws.readShared(row, grant, expectedCode: code);
     clear();
-    selectedInvite = row;
+    trackShare(row);
     receivedGrant = grant;
     view = result;
   }
@@ -427,23 +433,34 @@ extension _Sharing on _ConnectedState {
       ),
       const SizedBox(height: 14),
       SelectableText(_target(selected), style: small),
+      Text(_terms(selected), style: small),
       const SizedBox(height: 16),
       if (receivedGrant != null) ...[
         if (view?['title'] != null) Text(view!['title'], style: label),
+        ...sharedTools(receivedGrant!),
         SelectableText('Set  ·  ${receivedGrant!["set_id"]}', style: small),
         const SizedBox(height: 12),
         panel(
           Column(
             children: [
-              if ((view!['entries'] as List).isEmpty)
+              if (query.isNotEmpty &&
+                  !(view!['entries'] as List).any(
+                    (r) => r['name'].toString().toLowerCase().contains(query),
+                  ))
+                const Padding(
+                  padding: EdgeInsets.all(20),
+                  child: Text('No matching visible keys.'),
+                )
+              else if ((view!['entries'] as List).isEmpty)
                 const Padding(
                   padding: EdgeInsets.all(20),
                   child: Text('No entries visible under these permissions.'),
                 ),
-              for (final row in view!['entries']) ...[
-                entry(row),
-                const Divider(height: 1),
-              ],
+              for (final row in view!['entries'])
+                if (row['name'].toString().toLowerCase().contains(query)) ...[
+                  entry(row),
+                  const Divider(height: 1),
+                ],
             ],
           ),
         ),
@@ -508,6 +525,11 @@ extension _Sharing on _ConnectedState {
             if (pinned)
               Text(
                 'Pinned at revision ${grant!["revision"]}. Later revisions require a new share.',
+                style: small,
+              ),
+            if (!outgoing && grant?['pending'] == true)
+              const Text(
+                'Some entries are awaiting owner review.',
                 style: small,
               ),
             if (item['pendingNames'] != null)
@@ -590,7 +612,7 @@ extension _Sharing on _ConnectedState {
   Widget invitationCard(Json row) {
     final outgoing = row['outgoing'] as bool;
     final state = row['state'] as String;
-    final ended = row['expired'] == true || state == 'revoked';
+    final ended = endedAccess(row);
     final next = outgoing
         ? const {
             'accepted': 'verify',
@@ -632,6 +654,7 @@ extension _Sharing on _ConnectedState {
             ),
             const SizedBox(height: 10),
             Text(_person(row), style: label),
+            Text(_terms(row), style: small),
             ExpansionTile(
               tilePadding: EdgeInsets.zero,
               childrenPadding: const EdgeInsets.only(bottom: 10),
@@ -922,8 +945,10 @@ class _GrantDialogState extends State<GrantDialog> {
                     style: small,
                   ),
                   value: binding == agent['id'],
-                  onChanged: (v) =>
-                      setState(() => binding = v! ? agent['id'] : null),
+                  onChanged: (v) => setState(() {
+                    binding = v! ? agent['id'] : null;
+                    if (binding != null) rights.remove('secret.compare');
+                  }),
                 ),
             for (final permission in grantLabels.entries)
               CheckboxListTile(
@@ -932,25 +957,32 @@ class _GrantDialogState extends State<GrantDialog> {
                 title: Text(permission.value),
                 value: rights.contains(permission.key),
                 onChanged:
-                    permission.key == 'export' &&
-                        !rights.containsAll(['config.read', 'secret.read'])
+                    permission.key == 'secret.compare' && binding != null ||
+                        permission.key == 'export' &&
+                            !rights.containsAll(['config.read', 'secret.read'])
                     ? null
                     : (v) => setState(() {
                         if (v!) {
                           rights.add(permission.key);
                           if (permission.key == 'secret.read')
-                            rights.remove('secret.name');
+                            rights.removeAll(['secret.name', 'secret.compare']);
+                          if (permission.key == 'secret.compare') {
+                            rights.remove('secret.read');
+                            rights.add('secret.name');
+                          }
                           if (permission.key == 'secret.name')
                             rights.remove('secret.read');
                         } else {
                           rights.remove(permission.key);
+                          if (permission.key == 'secret.name')
+                            rights.remove('secret.compare');
                         }
                         if (!rights.containsAll(['config.read', 'secret.read']))
                           rights.remove('export');
                       }),
               ),
             const Text(
-              'Export requires both read permissions. Proposals and exports use the CLI. Incomplete shares cannot be exported.',
+              'Comparison requires names and owner delivery on a new-format revision. Export requires both reads and a complete current share. Use the CLI for proposals.',
               style: small,
             ),
           ],
@@ -963,7 +995,9 @@ class _GrantDialogState extends State<GrantDialog> {
         child: const Text('Cancel'),
       ),
       FilledButton(
-        onPressed: validRights(rights)
+        onPressed:
+            validRights(rights) &&
+                !(binding != null && rights.contains('secret.compare'))
             ? () {
                 if (key.currentState!.validate())
                   Navigator.pop(context, (

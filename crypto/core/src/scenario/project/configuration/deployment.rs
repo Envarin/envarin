@@ -58,7 +58,7 @@ impl Release {
 
 // BTreeMap fixes ordering. Suppressed and absent declarations are omitted,
 // while explicit empty strings remain present.
-fn resolve(
+pub(super) fn resolve(
     head: &Head,
     h: &Holder,
     environment: &str,

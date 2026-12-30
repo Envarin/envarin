@@ -92,6 +92,16 @@ fn active<'a>(
 }
 
 impl Document {
+    // A base import could silently shadow a linked input in any environment.
+    // Always use the explicit reference editor to resolve such collisions.
+    pub(super) fn import_conflicts(&self, env: &str) -> BTreeSet<&str> {
+        self.links
+            .values()
+            .filter(|link| env == "base" || link.environment == env)
+            .flat_map(|link| link.inputs.values().map(|input| input.name.as_str()))
+            .collect()
+    }
+
     // The source picker needs identities and kinds, never the selected values.
     pub(super) fn reference_entries(&self, env: &str) -> Result<Value> {
         ensure(!env.is_empty() && env != "base")?;
@@ -570,7 +580,8 @@ impl Graph {
     pub(super) fn edit(mut self, h: &Holder, change: Edit, source: &str) -> Result<Value> {
         let migrate = matches!(change, Edit::Rekey { migrate: true });
         let scope = match &change {
-            Edit::Add { environment, .. }
+            Edit::Import { environment, .. }
+            | Edit::Add { environment, .. }
             | Edit::Replace { environment, .. }
             | Edit::Inherit { environment, .. }
             | Edit::Exclude { environment, .. }
@@ -816,6 +827,9 @@ mod tests {
         ]);
         resolve(&mut docs)?;
         let consumer = &docs["consumer"];
+        assert!(consumer.import_conflicts("base").contains("TOKEN"));
+        assert!(consumer.import_conflicts("prod").contains("TOKEN"));
+        assert!(consumer.import_conflicts("test").is_empty());
         assert_eq!(
             consumer.view("prod", Some("config.read,secret.write")),
             json!({"entries":[]})

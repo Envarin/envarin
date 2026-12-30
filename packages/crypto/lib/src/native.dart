@@ -30,7 +30,29 @@ final class Engine {
     if (_handle == nullptr) throw StateError('Engine initialization failed');
   }
 
-  static Future<Engine> load() async {
+  static Future<Engine> load() async => Engine._(_library());
+
+  static void saveNewFile(String path, String content) {
+    if (path.contains('\x00') || content.contains('\x00'))
+      throw const FormatException();
+    final save = _library()
+        .lookupFunction<
+          Bool Function(_Text, _Text),
+          bool Function(_Text, _Text)
+        >('envarin_save_new');
+    final destination = path.toNativeUtf8();
+    final data = content.toNativeUtf8();
+    try {
+      if (!save(destination, data))
+        throw const FileSystemException('Cannot create export');
+    } finally {
+      data.cast<Uint8>().asTypedList(data.length).fillRange(0, data.length, 0);
+      malloc.free(data);
+      malloc.free(destination);
+    }
+  }
+
+  static DynamicLibrary _library() {
     if (Platform.isMacOS) {
       final executable = File(Platform.resolvedExecutable);
       final frameworks = executable.parent.parent;
@@ -38,8 +60,7 @@ final class Engine {
         final bundled = File(
           '${frameworks.path}/Frameworks/libenvarin_bridge.dylib',
         );
-        if (bundled.existsSync())
-          return Engine._(DynamicLibrary.open(bundled.path));
+        if (bundled.existsSync()) return DynamicLibrary.open(bundled.path);
       }
     }
     final path = Platform.environment['ENVARIN_POC_LIBRARY'];
@@ -48,7 +69,7 @@ final class Engine {
         'Set ENVARIN_POC_LIBRARY to the absolute Rust library path.',
       );
     }
-    return Engine._(DynamicLibrary.open(path));
+    return DynamicLibrary.open(path);
   }
 
   String call(String request) {

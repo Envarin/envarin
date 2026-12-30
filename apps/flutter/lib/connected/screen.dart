@@ -16,8 +16,13 @@ import 'auth_native.dart'
     as platform;
 import 'workspace.dart';
 import 'forms.dart';
+import 'import_preview.dart';
+import 'export_native.dart'
+    if (dart.library.js_interop) 'export_web.dart'
+    as outputFile;
 
 part 'sharing.dart';
+part 'exchange.dart';
 part 'policy.dart';
 part 'agents.dart';
 part 'rotations.dart';
@@ -112,7 +117,7 @@ class _ConnectedState extends State<ConnectedScreen>
   String? problem, notice;
   List<Json> rows = [], invites = [], envs = [], sets = [];
   bool busy = false;
-  Timer? expiry, mask, agentTimer;
+  Timer? expiry, mask, agentTimer, shareExpiry;
   Json? roster, changeRules;
   ReviewQueue? accessQueue;
   List<Json> decisions = [];
@@ -133,6 +138,11 @@ class _ConnectedState extends State<ConnectedScreen>
   int generation = 0, focusVersion = 0;
 
   bool get agentPage => page == PageId.agents || page == PageId.rotations;
+
+  void filterShared(String value) {
+    hide();
+    setState(() => query = value.trim().toLowerCase());
+  }
 
   void filterMonitor(String value) => setState(() => monitorFilter = value);
   void showOlderRevisions() => setState(() => historyLimit += 12);
@@ -168,6 +178,7 @@ class _ConnectedState extends State<ConnectedScreen>
     generation++;
     WidgetsBinding.instance.removeObserver(this);
     expiry?.cancel();
+    shareExpiry?.cancel();
     mask?.cancel();
     session?.close();
     agentTimer?.cancel();
@@ -193,7 +204,33 @@ class _ConnectedState extends State<ConnectedScreen>
       });
   }
 
+  void trackShare(Json invite) {
+    selectedInvite = invite;
+    final limit = accessCutoff(invite);
+    if (limit == null) return;
+    final delay = DateTime.fromMillisecondsSinceEpoch(
+      limit * 1000,
+    ).difference(DateTime.now());
+    // Web timers use signed 32-bit milliseconds. Re-arm for long grants.
+    shareExpiry = Timer(
+      delay > const Duration(days: 14) ? const Duration(days: 14) : delay,
+      () {
+        if (!mounted || selectedInvite != invite) return;
+        if (!endedAccess(invite)) {
+          trackShare(invite);
+          return;
+        }
+        Navigator.of(context).popUntil((route) => route.isFirst);
+        setState(() {
+          clear();
+          notice = 'Access expired. Refresh invitations.';
+        });
+      },
+    );
+  }
+
   void clear() {
+    shareExpiry?.cancel();
     resetReviews();
     auditSnapshot = null;
     hide();
@@ -268,7 +305,7 @@ class _ConnectedState extends State<ConnectedScreen>
         return;
       }
       final readingShare = page == PageId.sharing && receivedGrant != null;
-      if (readingShare) clear();
+      if (readingShare && status != 485 && status != 486) clear();
       if (status == 403 && session != null) {
         ws.lock();
         project = null;
@@ -276,6 +313,10 @@ class _ConnectedState extends State<ConnectedScreen>
         page = PageId.identities;
       }
       problem = switch (status) {
+        485 =>
+          'Cannot export this revision. Check the format, permissions, schema and completeness.',
+        486 =>
+          'File handoff failed. Choose a new filename in a writable private folder.',
         400 =>
           'The server declined this input. Check the names and identifiers.',
         403 =>
@@ -1236,6 +1277,10 @@ class _ConnectedState extends State<ConnectedScreen>
                   '${s["title"]}  ·  ${s["id"].substring(0, 8)}',
                 ),
             ], (v) => run(() => loadConfig(set: v))),
+          if (view != null)
+            action(LucideIcons.upload, 'Import file', () => run(importFile)),
+          if (view != null && env != 'base')
+            action(LucideIcons.download, 'Export file', () => run(exportFile)),
           action(LucideIcons.plus, 'New set', () => run(() => create('set'))),
           chooser('Environment', env, [
             ('base', 'Base configuration'),
@@ -1336,7 +1381,20 @@ class _ConnectedState extends State<ConnectedScreen>
         ? plain!
         : row['redacted'] == true
         ? '••••••••••••'
-        : row['value'] ?? (receivedGrant != null && secret ? 'Name only' : '—');
+        : row['changed_since_delivery'] != null
+        ? row['changed_since_delivery'] == true
+              ? 'Changed since last delivery'
+              : 'Unchanged since last delivery'
+        : row['value'] == ''
+        ? 'Empty'
+        : row['value'] ??
+              (receivedGrant != null && secret
+                  ? ((receivedGrant!['rights'] as String).contains(
+                          'secret.compare',
+                        )
+                        ? 'Comparison only'
+                        : 'Name only')
+                  : '—');
     final name = Text(row['name'], style: mono);
     final value = Row(
       children: [

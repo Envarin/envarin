@@ -1,4 +1,5 @@
 import 'dart:math';
+import 'package:envarin_formats/envarin_formats.dart';
 import 'dart:convert';
 import 'package:crypto/crypto.dart';
 import 'package:envarin_crypto/rotation_manifest.dart';
@@ -12,6 +13,7 @@ import 'package:envarin_crypto/lease_profile.dart';
 import 'auth.dart';
 
 part 'access.dart';
+part 'exchange_workspace.dart';
 part 'review_workspace.dart';
 part 'audit_workspace.dart';
 part 'agent_workspace.dart';

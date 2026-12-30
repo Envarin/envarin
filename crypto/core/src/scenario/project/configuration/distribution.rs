@@ -276,7 +276,12 @@ fn issue(
     ensure(head.project == b[0] && rights_valid(&rights))?;
     let (version, mut rules) = book(h, &head.project, &b[1], &policy)?;
     let doc = head.open(h)?;
-    let mut projection = if rights.split(',').any(|r| r == "export") {
+    let comparison = rights.split(',').any(|r| r == "secret.compare");
+    let mut projection = if comparison {
+        // Evaluate withholding on real values, then replace them before sealing.
+        ensure(binding.is_none() && mode != "agent")?;
+        doc.view(&b[1], Some(&format!("{rights},secret.read")))
+    } else if rights.split(',').any(|r| r == "export") {
         doc.ready_view(&b[1])?.0
     } else {
         doc.view(&b[1], Some(&rights))
@@ -296,6 +301,43 @@ fn issue(
         &b[3],
         version,
     )?;
+    if comparison {
+        use hmac::{Hmac, KeyInit, Mac};
+        #[derive(Deserialize)]
+        struct Capability {
+            comparison_key: String,
+        }
+        let capability: Capability = head.packet.open(h, "revision")?;
+        let key = Zeroizing::new(decode(&capability.comparison_key)?);
+        ensure(key.len() == 32)?;
+        for row in projection["entries"].as_array_mut().ok_or(Error::Invalid)? {
+            if row["kind"] != "secret" {
+                continue;
+            }
+            let value = row
+                .as_object_mut()
+                .ok_or(Error::Invalid)?
+                .remove("value")
+                .ok_or(Error::Invalid)?;
+            ensure(value.is_string())?;
+            let mut mac = Hmac::<sha2::Sha256>::new_from_slice(&key).map_err(|_| Error::Invalid)?;
+            mac.update(&Zeroizing::new(bytes(&(
+                "envarin.poc/equality-v1",
+                &head.project,
+                &head.set,
+                head.revision,
+                &b[7],
+                &b[10],
+                &row["name"],
+                value,
+            ))?));
+            row["equality"] = json!(encode(mac.finalize().into_bytes()));
+            let id = row["id"].as_str().ok_or(Error::Invalid)?;
+            if let Some(old) = previous.as_ref().and_then(|s| s.released.get(id)) {
+                row["changed_since_delivery"] = json!(Some(old) != next.released.get(id));
+            }
+        }
+    }
     let pending = !next.pending.is_empty();
     if pending {
         projection["incomplete"] = json!(true);

@@ -53,6 +53,44 @@ mod native {
         .flatten()
         .unwrap_or(ptr::null_mut())
     }
+    /// Save a bounded UTF-8 export to a new user-selected file. Opening the
+    /// final name exclusively also works with a single-file macOS sandbox grant.
+    /// # Safety
+    /// Both arguments must remain valid NUL-terminated strings until return.
+    #[cfg(unix)]
+    #[unsafe(no_mangle)]
+    pub unsafe extern "C" fn envarin_save_new(path: *const c_char, data: *const c_char) -> bool {
+        use std::{fs, io::Write, os::unix::fs::OpenOptionsExt};
+        if path.is_null() || data.is_null() {
+            return false;
+        }
+        catch_unwind(|| {
+            let path = unsafe { CStr::from_ptr(path) }.to_str().ok()?;
+            let payload = unsafe { CStr::from_ptr(data) }.to_bytes();
+            if payload.len() > 1024 * 1024 || !std::path::Path::new(path).is_absolute() {
+                return None;
+            }
+            let mut file = fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .mode(0o600)
+                .open(path)
+                .ok()?;
+            if file
+                .write_all(payload)
+                .and_then(|_| file.sync_all())
+                .is_err()
+            {
+                let _ = fs::remove_file(path);
+                return None;
+            }
+            Some(())
+        })
+        .ok()
+        .flatten()
+        .is_some()
+    }
+
     /// # Safety
     /// Use exactly once per non-null string returned by envarin_call.
     #[unsafe(no_mangle)]

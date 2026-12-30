@@ -2,7 +2,8 @@ part of 'workspace.dart';
 
 const grantLabels = {
   'config.read': 'Read variables',
-  'secret.name': 'See secret names only',
+  'secret.name': 'See secret names',
+  'secret.compare': 'Compare secrets without reading values',
   'secret.read': 'Read secret names and values',
   'config.write': 'Propose variable changes',
   'secret.write': 'Propose secret changes',
@@ -12,6 +13,8 @@ const grantLabels = {
 bool validRights(Set<String> rights) =>
     rights.isNotEmpty &&
     rights.every(grantLabels.containsKey) &&
+    (!rights.contains('secret.compare') ||
+        (rights.contains('secret.name') && !rights.contains('secret.read'))) &&
     (!rights.contains('export') ||
         rights.containsAll(['config.read', 'secret.read']));
 
@@ -23,6 +26,8 @@ extension Access on ConnectedWorkspace {
     String environment,
     String subject, {
     String? organizationId,
+    int acceptHours = 24,
+    int accessDays = 30,
   }) async {
     final env = id(environment);
     final recipient = id(subject);
@@ -37,11 +42,13 @@ extension Access on ConnectedWorkspace {
       });
       await _request('PUT', 'access/environments/$env', seed);
     }
-    final result = await _request(
-      'POST',
-      'admin/environments/$env/invitations',
-      {'subject': recipient, 'organization': org},
-    );
+    final result =
+        await _request('POST', 'admin/environments/$env/invitations', {
+          'subject': recipient,
+          'organization': org,
+          'acceptHours': acceptHours,
+          'accessDays': accessDays,
+        });
     return id(result['id']);
   }
 
@@ -127,6 +134,7 @@ extension Access on ConnectedWorkspace {
     String? binding,
   }) async {
     if (!validRights(rights) ||
+        (binding != null && rights.contains('secret.compare')) ||
         row['state'] != 'active' ||
         row['outgoing'] != true)
       throw const Failure(409);
@@ -144,38 +152,51 @@ extension Access on ConnectedWorkspace {
     _verified[invite] = code;
   }
 
-  Future<Json> readShared(
+  Future<Json> _verifiedAccess(
     Json row,
-    Json grant, {
-    String? revealEntry,
+    Json grant,
     String? expectedCode,
-  }) async {
+  ) async {
     if (grant['stale'] != false ||
         row['state'] != 'active' ||
         row['outgoing'] != false)
       throw const Failure(409);
-    final set = id(grant['set_id']), invite = id(row['id']);
+    final invite = id(row['id']);
     final record = await evidence(row);
     final code = _verified[invite] ?? expectedCode;
     if (code == null || code != review(record)) throw const Failure(460);
-    final packet =
-        await _request('GET', 'sets/$set/grants/$invite/read') as Json;
+    return {'record': record, 'expected': code};
+  }
+
+  Json _side(Json grant, Json access, Json packet) {
     final c = packet['context'] as List;
     if (c.length != (packet['authority'] == null ? 7 : 8) ||
         c[2] != grant['revision'].toString() ||
         c[5] != grant['rights'] ||
         c[6] != id(grant['id']))
       throw const Failure(409);
+    return {'access': access, 'view': packet};
+  }
+
+  Future<Json> readShared(
+    Json row,
+    Json grant, {
+    String? revealEntry,
+    String? expectedCode,
+  }) async {
+    final set = id(grant['set_id']), invite = id(row['id']);
+    final access = await _verifiedAccess(row, grant, expectedCode);
+    final packet =
+        await _request('GET', 'sets/$set/grants/$invite/read') as Json;
     final result = _sign(
       () => _keys!.config({
         'type': 'read',
         'set': set,
-        'access': {'record': record, 'expected': code},
-        'view': packet,
+        ..._side(grant, access, packet),
         'reveal': revealEntry != null,
       }, revealEntry: revealEntry),
     );
-    _verified[invite] = code;
+    _verified[invite] = access['expected'];
     return result;
   }
 }

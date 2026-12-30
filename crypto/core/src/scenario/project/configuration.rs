@@ -168,8 +168,21 @@ struct Document {
 }
 
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ImportItem {
+    name: String,
+    kind: Kind,
+    value: String,
+    entry: Option<String>,
+}
+
+#[derive(Deserialize)]
 #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
 enum Edit {
+    Import {
+        environment: String,
+        entries: Vec<ImportItem>,
+    },
     Rekey {
         migrate: bool,
     },
@@ -248,6 +261,49 @@ impl Document {
     }
     fn edit(&mut self, change: Edit) -> Result<()> {
         match change {
+            Edit::Import {
+                environment,
+                entries,
+            } => {
+                ensure(!environment.is_empty() && (1..=256).contains(&entries.len()))?;
+                let mut names = std::collections::BTreeSet::new();
+                let referenced = self.import_conflicts(&environment);
+                for item in &entries {
+                    ensure(
+                        names.insert(&item.name)
+                            && references::valid_name(&item.name)
+                            && !item.value.contains('\0')
+                            && !referenced.contains(item.name.as_str()),
+                    )?;
+                    match &item.entry {
+                        Some(id) => ensure(
+                            self.entries
+                                .get(id)
+                                .is_some_and(|e| e.name == item.name && e.kind == item.kind),
+                        )?,
+                        None => ensure(!self.entries.values().any(|e| e.name == item.name))?,
+                    }
+                }
+                ensure(
+                    self.entries.len() + entries.iter().filter(|e| e.entry.is_none()).count()
+                        <= 256,
+                )?;
+                for item in entries {
+                    self.edit(match item.entry {
+                        Some(entry) => Edit::Replace {
+                            entry,
+                            environment: environment.clone(),
+                            value: item.value,
+                        },
+                        None => Edit::Add {
+                            name: item.name,
+                            kind: item.kind,
+                            environment: environment.clone(),
+                            value: item.value,
+                        },
+                    })?;
+                }
+            }
             Edit::Add {
                 kind,
                 name,
@@ -341,6 +397,9 @@ impl Document {
 
 fn display(mut view: Value, reveal: bool) -> Result<Value> {
     for row in view["entries"].as_array_mut().ok_or(Error::Invalid)? {
+        row.as_object_mut()
+            .ok_or(Error::Invalid)?
+            .remove("equality");
         if row["kind"] == "secret"
             && !reveal
             && let Some(obj) = row.as_object_mut()
@@ -394,6 +453,14 @@ impl Head {
 fn pin(h: &Holder) -> Result<String> {
     fingerprint(&(h.0.public(), h.1.public()))
 }
+// This key exists only in the sealed revision. It never follows the document
+// into a later edit, rollback, delegated projection or serialized comparison.
+#[derive(Serialize)]
+struct RevisionBody<'a> {
+    #[serde(flatten)]
+    document: &'a Document,
+    comparison_key: String,
+}
 fn revision(
     h: &Holder,
     project: &str,
@@ -417,7 +484,10 @@ fn revision(
         &h.1.public(),
         "revision",
         context,
-        doc
+        &RevisionBody {
+            document: doc,
+            comparison_key: encode(*random::<32>()?)
+        }
     )?))
 }
 
@@ -482,6 +552,7 @@ fn rights_valid(rights: &str) -> bool {
                 "config.read"
                     | "config.write"
                     | "export"
+                    | "secret.compare"
                     | "secret.name"
                     | "secret.read"
                     | "secret.write"
@@ -492,7 +563,8 @@ fn rights_valid(rights: &str) -> bool {
         previous = item;
     }
     let has = |right| rights.split(',').any(|p| p == right);
-    !has("export") || (has("config.read") && has("secret.read"))
+    (!has("secret.compare") || (has("secret.name") && !has("secret.read")))
+        && (!has("export") || (has("config.read") && has("secret.read")))
 }
 
 #[derive(Serialize, Deserialize)]
@@ -505,6 +577,15 @@ struct Replacement {
 #[derive(Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 enum Command {
+    CompareShared {
+        set: String,
+        left: Box<comparison::Side>,
+        right: Box<comparison::Side>,
+    },
+    OwnerExport {
+        head: Head,
+        environment: String,
+    },
     RevisionInfo {
         head: Head,
     },
@@ -700,6 +781,12 @@ impl Command {
                 snapshot,
             } => references::Graph::open(h, head, peers)?.restore(h, *snapshot),
             Self::Deploy { request } => request.execute(h),
+            Self::OwnerExport { head, environment } => {
+                Ok(json!({"values":deployment::resolve(&head,h,&environment)?.0}))
+            }
+            Self::CompareShared { set, left, right } => {
+                comparison::shared(h, root, &set, *left, *right)
+            }
             Self::Export {
                 access,
                 set,
@@ -764,7 +851,15 @@ impl Command {
                 head,
                 environment,
                 reveal,
-            } => display(head.open(h)?.view(&environment, None), reveal),
+            } => {
+                let doc = head.open(h)?;
+                let mut data = doc.view(&environment, None);
+                let conflicts = doc.import_conflicts(&environment);
+                if !conflicts.is_empty() {
+                    data["import_conflicts"] = json!(conflicts);
+                }
+                display(data, reveal)
+            }
             Self::Share {
                 head,
                 access,
@@ -773,7 +868,11 @@ impl Command {
             } => {
                 access.validate(h, root, true)?;
                 let b = &access.record.binding;
-                ensure(head.project == b[0] && rights_valid(&rights))?;
+                ensure(
+                    head.project == b[0]
+                        && rights_valid(&rights)
+                        && !rights.contains("secret.compare"),
+                )?;
                 let doc = head.open(h)?;
                 let view = if rights.split(',').any(|r| r == "export") {
                     doc.ready_view(&b[1])?.0
@@ -912,6 +1011,29 @@ mod tests {
                 ("b".into(), entry("TOKEN", Kind::Secret)),
             ]),
         }
+    }
+
+    #[test]
+    fn import_checks_all_rows_before_replacing_any_values() -> Result<()> {
+        let mut doc = sample();
+        for row in [
+            json!({"name":"TOKEN","kind":"config","entry":"b","value":"bad"}),
+            json!({"name":"HOST","kind":"config","entry":"a","value":"duplicate"}),
+            json!({"name":"TOKEN","kind":"secret","value":"no replacement id"}),
+            json!({"name":"INVALID KEY","kind":"secret","value":"invalid"}),
+            json!({"name":"OTHER","kind":"secret","value":"\0"}),
+        ] {
+            let change = serde_json::from_value(json!({"action":"import","environment":"prod",
+                "entries":[{"name":"HOST","entry":"a","kind":"config","value":"new"},row]}))
+            .unwrap();
+            assert!(doc.edit(change).is_err());
+            assert!(doc.entries["a"].environments.is_empty());
+            assert_eq!(doc.entries.len(), 2);
+        }
+        assert!(!rights_valid("secret.compare"));
+        assert!(!rights_valid("secret.compare,secret.name,secret.read"));
+        assert!(rights_valid("secret.compare,secret.name"));
+        Ok(())
     }
 
     #[test]

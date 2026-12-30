@@ -394,6 +394,7 @@ dependencies = [
  "base64",
  "ed25519-dalek",
  "getrandom",
+ "hmac",
  "hpke",
  "js-sys",
  "ml-dsa",

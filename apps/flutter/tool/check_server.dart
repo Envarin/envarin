@@ -1,5 +1,7 @@
 // Driven by envarin-server/examples/lab/flutter_check.py with a fresh realm.
 import 'dart:io';
+import 'package:envarin_lab/connected/import_preview.dart';
+import 'package:envarin_crypto/native_export.dart';
 import 'dart:convert';
 import 'dart:math';
 import 'package:envarin_crypto/account.dart';
@@ -324,9 +326,165 @@ Future<void> exerciseSharing(
     await owner.revokeAccess({'id': replacement});
     await denied(recipient.received(active), 403);
     await denied(recipient.readShared(active, shared), 403);
+    await exerciseExchange(
+      owner,
+      recipient,
+      subject,
+      partner.organization,
+      phrase(),
+    );
   } finally {
     partner.close();
     recipient.close();
+  }
+}
+
+Future<void> exerciseExchange(
+  ConnectedWorkspace owner,
+  ConnectedWorkspace recipient,
+  String subject,
+  String organization,
+  String token,
+) async {
+  final project = await owner.createProject('Exchange');
+  final set = await owner.createSet(project, 'API');
+  final stage = await owner.createEnvironment(project, 'Staging');
+  final prod = await owner.createEnvironment(project, 'Production');
+  Future<Json> current() => owner.head(project, set);
+  Future<void> put(String env, String timeout, String value) async {
+    final doc = await current();
+    final rows = previewImport(
+      parseEnvironment('TIMEOUT=$timeout\nTOKEN=$value'),
+      owner.view(doc, env)['entries'],
+    );
+    for (final r in rows) {
+      r.selected = true;
+      r.secret = r.name == 'TOKEN';
+    }
+    await owner.edit(doc, importChange(env, rows), 'Import');
+    check((await current())['revision'] == doc['revision'] + 1);
+  }
+
+  await put(stage, '30', token);
+  await put(prod, '60', token);
+  Future<(Json, Json, String)> provision(String env) async {
+    final invite = await owner.inviteRecipient(
+      project,
+      env,
+      subject,
+      organizationId: organization,
+      acceptHours: 2,
+      accessDays: 7,
+    );
+    Future<Json> row(ConnectedWorkspace actor) async =>
+        (await actor.accessList()).singleWhere((r) => r['id'] == invite);
+    await recipient.acceptAccess(await row(recipient));
+    final code = recipient.review(
+      await recipient.evidence(await row(recipient)),
+    );
+    for (final step in ['verify', 'approve', 'provision']) {
+      await owner.transition(await row(owner), step, code);
+    }
+    await recipient.transition(await row(recipient), 'receive', code);
+    final active = await row(recipient);
+    check(
+      active['access_days'] == 7 &&
+          active['expires'] - active['accept_until'] >= 597600,
+    );
+    return (await row(owner), active, code);
+  }
+
+  final a = await provision(stage), b = await provision(prod);
+  Future<Json> grant(Json row) async => (await recipient.received(row)).single;
+  Future<Json> compare() async =>
+      recipient.compareShared(a.$2, await grant(a.$2), b.$2, await grant(b.$2));
+  for (final side in [a, b]) {
+    await owner.share(side.$1, set, 3, {'config.read', 'secret.name'}, side.$3);
+  }
+  final names = await compare();
+  check(
+    names['rows'].any((r) => r['name'] == 'TOKEN' && r['status'] == 'unknown'),
+  );
+  check(
+    names['rows'].any(
+      (r) => r['name'] == 'TIMEOUT' && r['left'] == '30' && r['right'] == '60',
+    ),
+  );
+  for (final side in [a, b]) {
+    await owner.share(side.$1, set, 3, {
+      'config.read',
+      'secret.name',
+      'secret.compare',
+    }, side.$3);
+  }
+  final same = await compare();
+  check(same['rows'].any((r) => r['name'] == 'TOKEN' && r['status'] == 'same'));
+  final old = await grant(b.$2);
+  check(
+    (await recipient.comparisonTargets(
+          a.$2,
+          await grant(a.$2),
+        )).single.$1['id'] ==
+        b.$2['id'],
+  );
+  await denied(
+    recipient.exportConfiguration(
+      selection: old,
+      recipient: b.$2,
+      environment: prod,
+      format: 'json',
+      write: (_) async => throw StateError('unexpected write'),
+    ),
+    409,
+  );
+  await put(prod, '90', 'replaced-$token');
+  await denied(
+    recipient.compareShared(a.$2, await grant(a.$2), b.$2, old),
+    409,
+  );
+  final changed = await compare();
+  final view = await recipient.readShared(b.$2, await grant(b.$2));
+  check(
+    changed['rows'].any(
+      (r) => r['name'] == 'TOKEN' && r['status'] == 'changed',
+    ),
+  );
+  check(view['entries'].any((r) => r['changed_since_delivery'] == true));
+  final visible = jsonEncode([view, names, same, changed]);
+  check(!visible.contains(token) && !visible.contains('equality'));
+  await owner.share(b.$1, set, 4, {
+    'config.read',
+    'secret.read',
+    'export',
+  }, b.$3);
+  final temp = Directory.systemTemp.createTempSync();
+  try {
+    final file = File('${temp.path}/export.json');
+    Future<bool> write() async => recipient.exportConfiguration(
+      selection: await grant(b.$2),
+      recipient: b.$2,
+      environment: prod,
+      format: 'json',
+      write: (s) async => saveNewFile(file.path, s),
+    );
+    check(await write());
+    check(
+      jsonDecode(file.readAsStringSync())['TOKEN'] == 'replaced-$token' &&
+          file.statSync().mode & 63 == 0,
+    );
+    await denied(write(), 486);
+    for (final format in fileFormats.keys) {
+      check(
+        await owner.exportConfiguration(
+          selection: await current(),
+          environment: stage,
+          format: format,
+          write: (s) async => check(s.contains(token)),
+        ),
+      );
+    }
+  } finally {
+    temp.deleteSync(recursive: true);
   }
 }
 
