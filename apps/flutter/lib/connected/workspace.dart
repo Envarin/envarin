@@ -13,6 +13,7 @@ import 'package:envarin_crypto/lease_profile.dart';
 import 'auth.dart';
 
 part 'access.dart';
+part 'recovery_workspace.dart';
 part 'proposal_workspace.dart';
 part 'exchange_workspace.dart';
 part 'review_workspace.dart';

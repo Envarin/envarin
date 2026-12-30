@@ -721,6 +721,12 @@ extension _Sharing on _ConnectedState {
                         'Device code',
                         () => run(() => showCode(row)),
                       ),
+                    if (outgoing && row['organization_id'] != null)
+                      action(
+                        LucideIcons.arrowRightLeft,
+                        'Replace supplier',
+                        () => run(() => replaceSupplier(row)),
+                      ),
                     if (outgoing && state == 'invited')
                       const Text('Waiting for acceptance', style: small),
                     if (outgoing && state == 'provisioned')

@@ -5,6 +5,7 @@ mod configuration;
 #[cfg(unix)]
 pub(crate) use configuration::agent_request;
 pub use configuration::schema_diff;
+pub(super) use configuration::succession;
 
 const VERSION: &str = "envarin.poc/project-v1";
 type Scope = [String; 3];

@@ -7,12 +7,13 @@ extension _History on _ConnectedState {
     revisions = history;
     final active = history.active;
     final left = (
-      revision: active > 1 ? active - 1 : active,
-      environment: active > 1 ? env : 'base',
+      revision: active > history.firstReadable ? active - 1 : active,
+      environment: active > history.firstReadable ? env : 'base',
     );
     final right = (
       revision: active,
-      environment: active == 1 && env == 'base' && envs.isNotEmpty
+      environment:
+          active == history.firstReadable && env == 'base' && envs.isNotEmpty
           ? envs.first['id'] as String
           : env,
     );
@@ -54,10 +55,11 @@ extension _History on _ConnectedState {
               side.revision.toString(),
               [
                 for (final row in revisions!.entries)
-                  (
-                    row['revision'].toString(),
-                    'Revision ${row["revision"]}${row["revision"] == revisions!.active ? " · Active" : ""}',
-                  ),
+                  if (row['revision'] >= revisions!.firstReadable)
+                    (
+                      row['revision'].toString(),
+                      'Revision ${row["revision"]}${row["revision"] == revisions!.active ? " · Active" : ""}',
+                    ),
               ],
               (v) => select((
                 revision: int.parse(v),
@@ -164,6 +166,7 @@ extension _History on _ConnectedState {
         : switch (reason) {
             'resolve' => 'Reference update',
             'edit' => 'Owner update',
+            'recovery' => 'Owner device replaced',
             _ => 'Accepted proposal',
           };
     void compareTo(int to) => run(
@@ -211,7 +214,14 @@ extension _History on _ConnectedState {
                 row['digest'],
                 style: mono.copyWith(fontSize: 11, color: muted),
               ),
-              if (!current || row['change_id'] != null || version > 1) ...[
+              if (version < history.firstReadable)
+                const Text(
+                  'Earlier device required • metadata only',
+                  style: small,
+                )
+              else if (!current ||
+                  row['change_id'] != null ||
+                  version > history.firstReadable) ...[
                 const SizedBox(height: 12),
                 Wrap(
                   spacing: 8,
@@ -223,7 +233,7 @@ extension _History on _ConnectedState {
                         'Compare to active',
                         () => compareTo(history.active),
                       ),
-                    if (current && version > 1)
+                    if (current && version > history.firstReadable)
                       action(
                         LucideIcons.arrowRightLeft,
                         'Compare to previous',

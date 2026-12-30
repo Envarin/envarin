@@ -87,7 +87,7 @@ pub(super) enum Request {
     },
 }
 
-fn book(h: &Holder, project: &str, env: &str, packet: &Packet) -> Result<(u32, Policy)> {
+pub(super) fn book(h: &Holder, project: &str, env: &str, packet: &Packet) -> Result<(u32, Policy)> {
     packet.check(&h.0.public(), "distribution")?;
     let c = &packet.context;
     ensure(c.len() == 4 && c[0] == project && c[1] == env && c[2] == pin(h)?)?;

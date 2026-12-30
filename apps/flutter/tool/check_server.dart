@@ -168,10 +168,15 @@ Future<void> exerciseSharing(
         (r2) => r2['id'] == r['membership'],
       );
       await actor.select(member, vault['bundle'], device, rootPassword: root);
-      return {'member': member, 'file': vault['bundle'], 'password': device};
+      return {
+        'member': member,
+        'file': vault['bundle'],
+        'password': device,
+        'root': root,
+      };
     }
 
-    await register(partner, 'Supplier');
+    final original = await register(partner, 'Supplier');
     final subject = (await recipient.who())['subject'];
     await partner.invite(subject);
     final join = (await recipient.invitations()).single;
@@ -334,10 +339,232 @@ Future<void> exerciseSharing(
       partner.organization,
       phrase(),
     );
+    final successor = await register(recipient, 'New supplier');
+    await exerciseRecovery(
+      partner,
+      original,
+      owner,
+      recipient,
+      personal,
+      successor,
+      phrase,
+    );
   } finally {
     partner.close();
     recipient.close();
   }
+}
+
+Future<void> exerciseRecovery(
+  ConnectedWorkspace customer,
+  Json original,
+  ConnectedWorkspace supplier,
+  ConnectedWorkspace reader,
+  Json direct,
+  Json successor,
+  String Function() phrase,
+) async {
+  final project = await customer.createProject('Continuity');
+  final env = await customer.createEnvironment(project, 'Production');
+  final set = await customer.createSet(project, 'Service');
+  final other = await customer.createSet(project, 'Common');
+  final subject = (await reader.who())['subject'];
+  final provider = (await supplier.who())['subject'];
+  final newOrg = reader.organization;
+  final oldOrg = supplier.organization;
+  final secret = phrase(), password = phrase();
+  final member = original['member'] as Json;
+  final root = original['root'] as String;
+  Future<Json> current() => customer.head(project, set);
+  Future<Json> issue(int k, int n) =>
+      customer.recoveryKit(project, original['file'], root, password, k, n);
+  final stale = await issue(1, 1);
+  final oldKit = await RecoveredDevice.open(member, stale['archive'], [
+    stale['parts'][0],
+  ]);
+  await customer.edit(await current(), {
+    'action': 'add',
+    'kind': 'secret',
+    'name': 'RECOVERY_MARKER',
+    'value': secret,
+    'environment': env,
+  }, '');
+  await denied(customer.checkKit(oldKit), 484);
+  final settings = await customer.distribution.settings(project, env);
+  settings['rules']['environment']['new_secrets'] = false;
+  await customer.distribution.save(project, env, settings);
+
+  Future<Json> find(ConnectedWorkspace actor, String invite) async =>
+      (await actor.accessList()).singleWhere((r) => r['id'] == invite);
+  Future<Json> provision(ConnectedWorkspace actor, String invite) async {
+    await actor.acceptAccess(await find(actor, invite));
+    final code = actor.review(await actor.evidence(await find(actor, invite)));
+    for (final step in ['verify', 'approve', 'provision']) {
+      await customer.transition(await find(customer, invite), step, code);
+    }
+    await actor.transition(await find(actor, invite), 'receive', code);
+    final active = await find(actor, invite);
+    check((await actor.received(active)).isEmpty);
+    await customer.share(
+      await find(customer, invite),
+      set,
+      (await current())['revision'],
+      {'secret.name'},
+      code,
+    );
+    return active;
+  }
+
+  Future<void> read(Json route) async {
+    final grant = (await reader.received(route)).single;
+    final row = (await reader.readShared(route, grant))['entries'].single;
+    check(row['name'] == 'RECOVERY_MARKER' && row['value'] == null);
+  }
+
+  final outgoing = await provision(
+    supplier,
+    await customer.inviteRecipient(
+      project,
+      env,
+      provider,
+      organizationId: oldOrg,
+    ),
+  );
+  final pending = await customer.inviteRecipient(
+    project,
+    env,
+    subject,
+    organizationId: oldOrg,
+  );
+  await reader.select(direct['member'], direct['file'], direct['password']);
+  final route = await provision(
+    reader,
+    await customer.inviteRecipient(project, env, subject),
+  );
+  await denied(
+    customer.inviteRecipient(
+      project,
+      env,
+      provider,
+      organizationId: oldOrg,
+      replaceSupplier: oldOrg,
+    ),
+    400,
+  );
+  check((await supplier.received(outgoing)).length == 1);
+  final replacement = await customer.inviteRecipient(
+    project,
+    env,
+    subject,
+    organizationId: newOrg,
+    replaceSupplier: oldOrg,
+  );
+  check((await find(customer, pending))['state'] == 'revoked');
+  await denied(supplier.received(outgoing), 403);
+  await read(route);
+  await reader.select(
+    successor['member'],
+    successor['file'],
+    successor['password'],
+  );
+  await read(await provision(reader, replacement));
+  final kit = await issue(2, 3);
+  check(!jsonEncode(kit).contains(secret));
+  customer.lock();
+  final parts = [kit['parts'][0] as Json, kit['parts'][2] as Json];
+  await denied(
+    RecoveredDevice.open(successor['member'], kit['archive'], parts),
+    403,
+  );
+  final recovered = await RecoveredDevice.open(member, kit['archive'], parts);
+  await denied(customer.planRecovery(member, oldKit, password, root), 409);
+  await customer.planRecovery(member, recovered, password, root);
+  customer.lock();
+  final plan = await customer.planRecovery(member, recovered, password, root);
+  check(plan.summary['sets'] == 2 && plan.summary['retireDevice'] == true);
+  final account = await Account.open();
+  final transfer =
+      account.openRecovery(kit['archive'], parts)['transfer'] as Json;
+  account.close();
+  Future<dynamic> submit(Json change) => customer.api.request(
+    'POST',
+    '/v1/sets/recovery/$project/restore',
+    relationship: customer.relationship,
+    data: {...transfer, ...change},
+  );
+  await denied(
+    submit({
+      'signature': {
+        'ed25519': base64.encode(List.filled(64, 0)),
+        'ml_dsa_65': transfer['signature']['ml_dsa_65'],
+      },
+    }),
+    403,
+  );
+  await denied(
+    submit({
+      'updates': {set: transfer['updates'][set]},
+    }),
+    409,
+  );
+  check((await find(customer, replacement))['state'] == 'active');
+  final restored = await customer.restoreProject(plan);
+  check(restored['retireDevice'] == true);
+  final former = (restored['previousRecipients'] as List)
+      .cast<String>()
+      .toSet();
+  check(
+    former.length == 2 &&
+        former.contains(route['id']) &&
+        former.contains(replacement),
+  );
+  await denied(customer.restoreProject(plan), 409);
+  check((await customer.head(project, other))['revision'] == 2);
+  final head = await current();
+  final entry = customer.view(head, env)['entries'].single;
+  check(
+    head['revision'] == 3 &&
+        await customer.reveal(head, env, entry['id']) == secret,
+  );
+  check((await customer.history(head)).at(3)['source'] == 'recovery');
+  check((await customer.distribution.settings(project, env))['version'] == 2);
+  check((await find(customer, replacement))['state'] == 'revoked');
+  await reader.select(direct['member'], direct['file'], direct['password']);
+  await denied(reader.received(route), 403);
+  await read(
+    await provision(
+      reader,
+      await customer.inviteRecipient(project, env, subject, accessDays: 1),
+    ),
+  );
+  await denied(
+    customer.select(member, original['file'], original['password']),
+    403,
+  );
+  await customer.select(member, recovered.file, password);
+  check((await current())['revision'] == 3);
+
+  // The old holder can be revoked as soon as the loss is reported.
+  final fresh = await customer.recoveryKit(
+    project,
+    recovered.file,
+    root,
+    password,
+    1,
+    1,
+  );
+  await customer.revoke(customer.device!);
+  final fallback = await RecoveredDevice.open(member, fresh['archive'], [
+    fresh['parts'][0],
+  ]);
+  await customer.restoreProject(
+    await customer.planRecovery(member, fallback, password, root),
+  );
+  final afterLoss = await current();
+  check(
+    afterLoss['revision'] == 4 &&
+        await customer.reveal(afterLoss, env, entry['id']) == secret,
+  );
 }
 
 Future<void> exerciseExchange(

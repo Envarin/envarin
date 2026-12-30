@@ -67,6 +67,7 @@ Future<bool> confirm(
       context: context,
       builder: (ctx) => AlertDialog(
         title: Text(title),
+        scrollable: true,
         content: SizedBox(width: 390, child: Text(description)),
         actions: [
           TextButton(
@@ -129,6 +130,8 @@ enum Task {
   join,
   personal,
   unlock,
+  prepareKit,
+  recover,
   entry,
   delete,
   invite,
@@ -245,6 +248,21 @@ class _FieldsState extends State<_Fields> {
                       ? 'Organization name'
                       : 'Your display name',
                 ),
+              ],
+              if (task == Task.prepareKit || task == Task.recover) ...[
+                Text(
+                  task == Task.prepareKit
+                      ? 'Choose a new password for the replacement device. Store it separately from the kit. Select your current vault with its relationship key next.'
+                      : 'Enter the replacement password from kit creation and your existing relationship password. The new device will be enrolled for verification before you confirm the project transfer.',
+                ),
+                input('device', 'Replacement device password', hidden: true),
+                if (task == Task.prepareKit)
+                  input(
+                    'confirmDevice',
+                    'Confirm replacement password',
+                    hidden: true,
+                  ),
+                input('root', 'Relationship password', hidden: true),
               ],
               if (task == Task.unlock) ...[
                 const Text(
@@ -396,7 +414,9 @@ class _FieldsState extends State<_Fields> {
           child: Text(
             create
                 ? 'Save device file'
-                : task == Task.unlock
+                : task == Task.recover
+                ? 'Verify replacement'
+                : task == Task.unlock || task == Task.prepareKit
                 ? 'Choose file'
                 : delete
                 ? 'Delete everywhere'

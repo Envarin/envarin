@@ -22,6 +22,7 @@ import 'export_native.dart'
     as outputFile;
 
 part 'sharing.dart';
+part 'recovery.dart';
 part 'proposals.dart';
 part 'exchange.dart';
 part 'policy.dart';
@@ -318,6 +319,10 @@ class _ConnectedState extends State<ConnectedScreen>
         page = PageId.identities;
       }
       problem = switch (status) {
+        484 =>
+          'This kit does not cover the current project. Check the owner device and recreate the kit after changes.',
+        489 =>
+          'Recovery could not be verified. Check the archive, distinct parts and passwords.',
         487 =>
           'Cannot prepare this replacement. Check the current write grant, entry ID and value size.',
         488 =>
@@ -1108,7 +1113,7 @@ class _ConnectedState extends State<ConnectedScreen>
     if (page == PageId.identities) ...[
       const Heading(
         'Select a relationship',
-        'Each relationship uses its own device keys and permissions.',
+        'Each relationship uses its own keys and permissions. Use the shield beside an owner relationship to recover a project.',
       ),
       const SizedBox(height: 16),
       SelectableText('Your subject ID  ·  $subject', style: small),
@@ -1174,6 +1179,13 @@ class _ConnectedState extends State<ConnectedScreen>
                   '${r["organization"] == "" ? "Direct" : r["organization"]}  ·  ${r["id"]}',
                   LucideIcons.keyRound,
                   open: () => run(() => select(r)),
+                  trailing: r['owner'] == true
+                      ? tool(
+                          LucideIcons.shieldCheck,
+                          'Recover project',
+                          () => run(() => recoverProject(r)),
+                        )
+                      : null,
                 ),
                 PageId.projects => tile(
                   r['name'],
@@ -1291,6 +1303,12 @@ class _ConnectedState extends State<ConnectedScreen>
             action(LucideIcons.upload, 'Import file', () => run(importFile)),
           if (view != null && env != 'base')
             action(LucideIcons.download, 'Export file', () => run(exportFile)),
+          if (view != null && ws.membership?['owner'] == true)
+            action(
+              LucideIcons.shieldCheck,
+              'Recovery kit',
+              () => run(recoveryKit),
+            ),
           action(LucideIcons.plus, 'New set', () => run(() => create('set'))),
           chooser('Environment', env, [
             ('base', 'Base configuration'),

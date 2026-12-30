@@ -10,6 +10,14 @@ class RevisionHistory {
   final List<Json> entries;
   final Account _account;
   int _verifiedThrough;
+  int get firstReadable {
+    for (final row in entries) {
+      if ((row['source'] as String).split(':').first == 'recovery')
+        return row['revision'] as int;
+    }
+    return 1;
+  }
+
   int get verifiedThrough => _verifiedThrough;
   RevisionHistory._(
     this.project,

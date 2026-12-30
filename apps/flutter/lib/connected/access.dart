@@ -26,6 +26,7 @@ extension Access on ConnectedWorkspace {
     String environment,
     String subject, {
     String? organizationId,
+    String? replaceSupplier,
     int acceptHours = 24,
     int accessDays = 30,
   }) async {
@@ -46,6 +47,7 @@ extension Access on ConnectedWorkspace {
         await _request('POST', 'admin/environments/$env/invitations', {
           'subject': recipient,
           'organization': org,
+          if (replaceSupplier != null) 'replaceSupplier': id(replaceSupplier),
           'acceptHours': acceptHours,
           'accessDays': accessDays,
         });

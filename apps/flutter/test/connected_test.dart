@@ -29,6 +29,58 @@ void main() {
     'organization_name': 'Supplier',
   };
   testWidgets(
+    'recovery requires distinct confirmed passwords and masks every field',
+    (tester) async {
+      Json? data;
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: Builder(
+              builder: (ctx) => TextButton(
+                onPressed: () async {
+                  data = await form(
+                    ctx,
+                    'Protect replacement',
+                    Task.prepareKit,
+                  );
+                },
+                child: const Text('Start'),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.tap(find.text('Start'));
+      await tester.pumpAndSettle();
+      final fields = find.byType(TextFormField);
+      expect(fields, findsNWidgets(3));
+      for (final input in tester.widgetList<TextField>(
+        find.byType(TextField),
+      )) {
+        expect(input.obscureText, isTrue);
+        expect(input.enableSuggestions, isFalse);
+      }
+      await tester.enterText(fields.first, 'a' * 20);
+      await tester.enterText(fields.at(1), 'b' * 20);
+      await tester.enterText(fields.last, 'a' * 20);
+      await tester.tap(find.text('Choose file'));
+      await tester.pumpAndSettle();
+      expect(data, isNull);
+      expect(find.text('Passwords do not match.'), findsOneWidget);
+      expect(
+        find.text('Choose a different password for each key.'),
+        findsOneWidget,
+      );
+      await tester.enterText(fields.at(1), 'a' * 20);
+      await tester.enterText(fields.last, 'c' * 20);
+      await tester.tap(find.text('Choose file'));
+      await tester.pumpAndSettle();
+      expect(data?['device'], 'a' * 20);
+      expect(data?['root'], 'c' * 20);
+    },
+  );
+
+  testWidgets(
     'write-only proposal needs a valid ID and masks the replacement',
     (tester) async {
       ({String entry, String value})? draft;
@@ -3229,6 +3281,54 @@ void main() {
       },
     });
     final bound = head(enrolled['updates'][set], 2);
+    const recoveryPassword = 'replacement device key';
+    final kit = reopened.prepareRecovery(
+      {
+        'membership': relation,
+        'project': project,
+        'device': subject,
+        'heads': [bound],
+        'policies': {relation: null},
+      },
+      bundle,
+      root,
+      recoveryPassword,
+      2,
+      3,
+    );
+    final archive = kit['archive'] as Json;
+    final shares = (kit['parts'] as List).cast<Json>();
+    expect(jsonEncode(kit), isNot(contains('UI fixture')));
+    expect(
+      () => reopened.openRecovery(archive, [shares[0], shares[0]]),
+      throwsStateError,
+    );
+    final replacement = await Account.open();
+    addTearDown(replacement.close);
+    final decoded = replacement.openRecovery(archive, [shares[2], shares[1]]);
+    final successor = replacement.prove(
+      decoded['bundle'],
+      file['pin'],
+      relation,
+      nonce,
+      recoveryPassword,
+      rootPassword: root,
+    );
+    expect(successor['fingerprint'], isNot(proof['fingerprint']));
+    expect(successor['fingerprint'], decoded['transfer']['successor']);
+    final recovered = head(decoded['transfer']['updates'][set], 3);
+    Json delegates(Account a, Json doc) => a.config({
+      'type': 'distribution',
+      'request': {
+        'action': 'distributors',
+        'head': doc,
+        'environment': relation,
+      },
+    });
+    expect(delegates(reopened, bound)['agents'], hasLength(1));
+    expect(delegates(replacement, recovered)['agents'], isEmpty);
+    expect(() => delegates(reopened, recovered), throwsStateError);
+    expect(() => delegates(replacement, bound), throwsStateError);
     Json governance(Json operation) =>
         reopened.config({'type': 'governance', 'request': operation});
     final control = governance({

@@ -17,6 +17,25 @@ final class Account {
     'password': password,
     'root_password': rootPassword,
   });
+  Json prepareRecovery(
+    Json snapshot,
+    String file,
+    String rootPassword,
+    String password,
+    int threshold,
+    int count,
+  ) => _call({
+    'action': 'prepare_recovery',
+    'snapshot': snapshot,
+    'root': jsonDecode(file)['root'],
+    'root_password': rootPassword,
+    'password': password,
+    'threshold': threshold,
+    'count': count,
+  });
+  Json openRecovery(Json archive, List<Json> parts) =>
+      _call({'action': 'open_recovery', 'archive': archive, 'parts': parts});
+
   Json prove(
     String file,
     String pin,

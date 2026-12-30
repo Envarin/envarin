@@ -1002,6 +1002,9 @@ impl Command {
     }
 }
 
+mod succession;
+pub(in crate::scenario) use succession::prepare as succession;
+
 #[cfg(test)]
 mod tests {
     use super::*;

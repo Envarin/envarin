@@ -173,6 +173,18 @@ pub(crate) struct Account(Option<(project::Holder, PublicKeys)>, Vec<u8>);
 #[derive(Deserialize)]
 #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
 enum Action {
+    PrepareRecovery {
+        root: Box<Locked>,
+        root_password: String,
+        password: String,
+        snapshot: Value,
+        threshold: usize,
+        count: usize,
+    },
+    OpenRecovery {
+        archive: Box<Archive>,
+        parts: Vec<Part>,
+    },
     AccessReview {
         request: access_review::Request,
     },
@@ -210,6 +222,35 @@ fn device_scope(pin: &str, label: &str) -> impl Serialize {
 impl Account {
     pub(crate) fn call(&mut self, input: Value) -> Result<Value> {
         match serde_json::from_value(input).map_err(|_| Error::Invalid)? {
+            Action::PrepareRecovery {
+                root,
+                root_password,
+                password,
+                snapshot,
+                threshold,
+                count,
+            } => {
+                let (old, public) = self.0.as_ref().ok_or(Error::Denied)?;
+                let password = Zeroizing::new(password);
+                let root_password = Zeroizing::new(root_password);
+                if password == root_password {
+                    return Err(Error::Denied);
+                }
+                let identity = DualAuthor::from_seeds(
+                    &root.decrypt(root_password.as_bytes(), &root_scope())?,
+                )?;
+                if identity.public() != *public {
+                    return Err(Error::Denied);
+                }
+                let (new, bundle) = member_bundle(&identity, &root, password.as_bytes())?;
+                let transfer = project::succession(old, &new, snapshot)?;
+                protect(
+                    &json!({"bundle":bundle,"pin":fingerprint(public)?,"transfer":transfer}),
+                    threshold,
+                    count,
+                )
+            }
+            Action::OpenRecovery { archive, parts } => archive.open(parts),
             Action::Create {
                 password,
                 root_password,
@@ -225,29 +266,8 @@ impl Account {
                 let key = DualAuthor::from_seeds(seed.as_slice())?;
                 let root =
                     Locked::encrypt(root_password.as_bytes(), &root_scope(), seed.as_slice())?;
-                let pin = fingerprint(&key.public())?;
-                let label = "flutter";
-                let seeds = random::<96>()?;
-                let entry = Entry {
-                    signing: DualAuthor::from_seeds(&seeds[..64])?.public(),
-                    encryption: Device::from_seed(&seeds[64..])?.public(),
-                    added: 2,
-                    revoked: None,
-                };
-                let device = Locked::encrypt(
-                    password.as_bytes(),
-                    &device_scope(&pin, label),
-                    seeds.as_slice(),
-                )?;
-                let body = DirectoryState {
-                    role: Role::Member,
-                    root: key.public(),
-                    revision: 2,
-                    devices: BTreeMap::from([(label.to_owned(), entry)]),
-                };
-                let signature = key.sign(&(FORMAT, "directory", &body))?;
-                let bundle = json!({"directory":DirectoryFile{body,signature},"label":label,"device":device,"root":root});
-                Ok(json!({"pin":pin,"bundle":bundle.to_string()}))
+                let (_, bundle) = member_bundle(&key, &root, password.as_bytes())?;
+                Ok(json!({"pin":fingerprint(&key.public())?,"bundle":bundle}))
             }
             Action::Select {
                 bundle,
@@ -396,5 +416,147 @@ impl Account {
                 Ok(view)
             }
         }
+    }
+}
+
+fn member_bundle(
+    key: &DualAuthor,
+    root: &Locked,
+    password: &[u8],
+) -> Result<(project::Holder, String)> {
+    let pin = fingerprint(&key.public())?;
+    let label = "flutter";
+    let seeds = random::<96>()?;
+    let entry = Entry {
+        signing: DualAuthor::from_seeds(&seeds[..64])?.public(),
+        encryption: Device::from_seed(&seeds[64..])?.public(),
+        added: 2,
+        revoked: None,
+    };
+    let device = Locked::encrypt(password, &device_scope(&pin, label), seeds.as_slice())?;
+    let body = DirectoryState {
+        role: Role::Member,
+        root: key.public(),
+        revision: 2,
+        devices: BTreeMap::from([(label.to_owned(), entry)]),
+    };
+    let signature = key.sign(&(FORMAT, "directory", &body))?;
+    let bundle = json!({"directory":DirectoryFile{body,signature},"label":label,"device":device,"root":root});
+
+    let holder = project::Holder(
+        DualAuthor::from_seeds(&seeds[..64])?,
+        Device::from_seed(&seeds[64..])?,
+    );
+    Ok((holder, bundle.to_string()))
+}
+
+const OFFLINE: &str = "envarin.poc/owner-kit-v1";
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Archive {
+    format: String,
+    threshold: usize,
+    count: usize,
+    content: Content,
+}
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Part {
+    kit: String,
+    share: String,
+}
+
+fn protect(data: &Value, threshold: usize, count: usize) -> Result<Value> {
+    if !(1..=5).contains(&count)
+        || !(1..=count).contains(&threshold)
+        || (threshold == 1 && count != 1)
+    {
+        return Err(Error::Invalid);
+    }
+    let raw = Zeroizing::new(bytes(data)?);
+    let (content, key) = Content::seal(&(OFFLINE, threshold, count), &raw)?;
+    let archive = Archive {
+        format: OFFLINE.into(),
+        threshold,
+        count,
+        content,
+    };
+    if bytes(&archive)?.len() > 490 * 1024 {
+        return Err(Error::Invalid);
+    }
+    let kit = fingerprint(&archive)?;
+    let shares = Zeroizing::new(if threshold == 1 {
+        vec![[&[1u8][..], key.as_slice()].concat()]
+    } else {
+        vsss_rs::Gf256::split_bytes(threshold, count, &key, rng()?).map_err(|_| Error::Recovery)?
+    });
+    let parts: Vec<_> = shares
+        .iter()
+        .map(|share| Part {
+            kit: kit.clone(),
+            share: encode(share),
+        })
+        .collect();
+    Ok(json!({"kit":kit,"archive":archive,"parts":parts}))
+}
+
+impl Archive {
+    fn open(&self, parts: Vec<Part>) -> Result<Value> {
+        if self.format != OFFLINE
+            || !(1..=5).contains(&self.count)
+            || !(1..=self.count).contains(&self.threshold)
+            || (self.threshold == 1 && self.count != 1)
+            || parts.len() != self.threshold
+        {
+            return Err(Error::Recovery);
+        }
+        let kit = fingerprint(self)?;
+        let mut seen = std::collections::BTreeSet::new();
+        let mut shares = Zeroizing::new(Vec::new());
+        for part in parts {
+            let mut share = Zeroizing::new(decode(&part.share)?);
+            if part.kit != kit
+                || share.len() != 33
+                || !(1..=self.count).contains(&usize::from(share[0]))
+                || !seen.insert(share[0])
+            {
+                return Err(Error::Recovery);
+            }
+            shares.push(std::mem::take(&mut *share));
+        }
+        let key = Zeroizing::new(if self.threshold == 1 {
+            shares[0][1..].to_vec()
+        } else {
+            vsss_rs::Gf256::combine_bytes(shares.as_slice()).map_err(|_| Error::Recovery)?
+        });
+        let raw = self
+            .content
+            .open(&(OFFLINE, self.threshold, self.count), &key)?;
+        crate::wire::parse(&raw)
+    }
+}
+
+#[cfg(test)]
+mod recovery_tests {
+    use super::*;
+    #[test]
+    fn separate_parts_are_bound_to_one_kit() -> Result<()> {
+        for (k, n) in [(1, 1), (2, 3), (3, 5)] {
+            let value = json!({"test":"secret-marker"});
+            let sealed = protect(&value, k, n)?;
+            assert!(!sealed.to_string().contains("secret-marker"));
+            let archive: Archive = serde_json::from_value(sealed["archive"].clone()).unwrap();
+            let parts = sealed["parts"].as_array().unwrap();
+            let open = |p: Value| archive.open(serde_json::from_value(p).unwrap());
+            assert_eq!(open(json!(&parts[n - k..]))?, value);
+            assert!(open(json!(&parts[..k - 1])).is_err());
+            if k > 1 {
+                assert!(open(json!(vec![parts[0].clone(); k])).is_err());
+            }
+            let mut swapped = parts[..k].to_vec();
+            swapped[0] = protect(&value, k, n)?["parts"][0].clone();
+            assert!(open(json!(swapped)).is_err());
+        }
+        Ok(())
     }
 }
