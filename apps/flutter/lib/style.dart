@@ -159,12 +159,14 @@ Widget pill(String name, Color color, Color bg, {IconData? icon}) => Container(
         Icon(icon, color: color, size: 13),
         const SizedBox(width: 5),
       ],
-      Text(
-        name,
-        style: TextStyle(
-          color: color,
-          fontSize: 12,
-          fontWeight: FontWeight.w600,
+      Flexible(
+        child: Text(
+          name,
+          style: TextStyle(
+            color: color,
+            fontSize: 12,
+            fontWeight: FontWeight.w600,
+          ),
         ),
       ),
     ],

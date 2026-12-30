@@ -22,6 +22,204 @@ void main() {
   final pin = base64.encode(
     sha256.convert(utf8.encode(jsonEncode([signing, bytes(1216)]))).bytes,
   );
+  const testSet = '5a3f0590-ba32-4251-95ba-f21890ba1334';
+  const signedNote = <String, dynamic>{
+    'change': subject,
+    'set': testSet,
+    'scope': subject,
+    'receipt': 'receipt',
+    'batch': 'batch',
+    'message': 'Reviewed update',
+    'revisions': {testSet: '7'},
+    'requirements': {
+      subject: {'approvals': 2, 'internal': 1},
+    },
+  };
+  ChangeSummary summary({
+    int internal = 1,
+    bool voted = false,
+    String state = 'pending',
+    Json? overrides,
+  }) => ChangeSummary.checked(
+    subject,
+    {'id': subject, 'target': testSet},
+    signedNote,
+    {
+      'state': state,
+      'revisions': signedNote['revisions'],
+      'requirements': signedNote['requirements'],
+      'votes': [
+        {
+          'environment_id': subject,
+          'decision': 'approve',
+          'total': 2,
+          'internal': internal,
+        },
+      ],
+      'voted': voted,
+      'delegated': false,
+      ...?overrides,
+    },
+  );
+
+  test('signed revision and approval rules must agree with the server', () {
+    expect(summary().canPublish, isTrue);
+    expect(summary(internal: 0).canPublish, isFalse);
+    for (final state in ['stale', 'cancelled', 'rejected', 'published']) {
+      expect(summary(state: state).canPublish, isFalse);
+    }
+    for (final wrong in <Json>[
+      {
+        'revisions': {testSet: '8'},
+      },
+      {
+        'requirements': {
+          subject: {'approvals': 1, 'internal': 0},
+        },
+      },
+      {'requirements': <String, dynamic>{}},
+      {
+        'votes': [
+          {
+            'environment_id': subject,
+            'decision': 'reject',
+            'total': 1,
+            'internal': 0,
+          },
+        ],
+        'state': 'invalid',
+      },
+    ]) {
+      expect(() => summary(overrides: wrong), throwsA(isA<Failure>()));
+    }
+  });
+
+  testWidgets('review decisions require confirmation and the original role', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(380, 780);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    const recipient = <String, dynamic>{
+      'environment': 'Production',
+      'project': 'Payments',
+      'id': subject,
+      'environment_id': subject,
+    };
+    String? decision;
+    Future<void> tap(String text) async {
+      await tester.tap(find.text(text).last);
+      await tester.pumpAndSettle();
+    }
+
+    Future<void> open(ChangeSummary change, {bool owner = false}) async {
+      decision = null;
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: theme(),
+          home: Scaffold(
+            body: Builder(
+              builder: (ctx) => TextButton(
+                onPressed: () async {
+                  decision = await showDialog<String>(
+                    context: ctx,
+                    builder: (_) => ChangeDialog(
+                      relationship: 'Partner',
+                      detail: change,
+                      reviewer: owner ? null : recipient,
+                      environments: const {subject: 'Production'},
+                      sets: const {testSet: 'Payments'},
+                    ),
+                  );
+                },
+                child: const Text('Open'),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tap('Open');
+    }
+
+    await open(summary(internal: 0));
+    expect(find.text('Publish'), findsNothing);
+    expect(find.text('Signature verified'), findsOneWidget);
+    await tap('Reject');
+    await tap('Cancel');
+    expect(decision, isNull);
+    await tap('Approve');
+    await tap('Sign approval');
+    expect(decision, 'approve');
+    await open(summary(voted: true));
+    expect(find.text('Approve'), findsNothing);
+    expect(find.text('Reject'), findsNothing);
+    await tap('Close');
+    await open(summary(internal: 0), owner: true);
+    expect(
+      tester
+          .widget<FilledButton>(find.widgetWithText(FilledButton, 'Publish'))
+          .onPressed,
+      isNull,
+    );
+    await tap('Close');
+    await open(summary(), owner: true);
+    await tap('Publish');
+    await tap('Publish now');
+    expect(decision, 'publish');
+    await open(summary(state: 'stale'), owner: true);
+    expect(find.text('Publish'), findsNothing);
+    expect(find.text('Cancel change'), findsNothing);
+    await tap('Close');
+  });
+
+  testWidgets('per-set policy edits respect the internal approval bound', (
+    tester,
+  ) async {
+    Json? result;
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: theme(),
+        home: Scaffold(
+          body: Builder(
+            builder: (ctx) => TextButton(
+              onPressed: () async {
+                result = await showDialog<Json>(
+                  context: ctx,
+                  builder: (_) => const ChangePolicyDialog(
+                    environment: 'Production',
+                    set: 'Payments',
+                    rule: {
+                      'mode': 'approval',
+                      'approvals': 3,
+                      'internal_min': 2,
+                    },
+                  ),
+                );
+              },
+              child: const Text('Open'),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.tap(find.text('Open'));
+    await tester.pumpAndSettle();
+    expect(
+      tester
+          .widget<FilledButton>(find.widgetWithText(FilledButton, 'Save rules'))
+          .onPressed,
+      isNull,
+    );
+    await tester.tap(find.text('3'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('1').last);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Save rules'));
+    await tester.pumpAndSettle();
+    expect(result, {'mode': 'approval', 'approvals': 1, 'internal': 1});
+  });
+
   test('public file, pin and rotation scope are checked before enrollment', () {
     expect(agentPrincipal('worker', subject, pin, key)['expected'], pin);
     expect(
@@ -594,6 +792,61 @@ void main() {
       },
     });
     final bound = head(enrolled['updates'][set], 2);
+    Json governance(Json operation) =>
+        reopened.config({'type': 'governance', 'request': operation});
+    final control = governance({
+      'action': 'write',
+      'id': subject,
+      'project': project,
+      'set': set,
+      'scope': relation,
+      'digest': enrolled['digest'],
+      'stamp': pin,
+      'revisions': {set: '2'},
+      'requirements': {
+        relation: {'approvals': 0, 'internal': 0},
+      },
+      'message': 'Private approval fixture',
+      'reviewers': [],
+      'organization': relation,
+    });
+    expect(jsonEncode(control), isNot(contains('Private approval fixture')));
+    final note = control['notes']['owner'];
+    final inspected = governance({
+      'action': 'inspect',
+      'id': subject,
+      'packet': note,
+    });
+    expect(inspected['message'], 'Private approval fixture');
+    expect(inspected['batch'], enrolled['digest']);
+    expect(
+      governance({
+        'action': 'publish',
+        'id': subject,
+        'set': set,
+        'packet': note,
+      })['signature'],
+      isNotNull,
+    );
+    expect(
+      () => governance({
+        'action': 'publish',
+        'id': subject,
+        'set': 'different',
+        'packet': note,
+      }),
+      throwsStateError,
+    );
+    expect(
+      () => governance({
+        'action': 'inspect',
+        'id': subject,
+        'packet': note,
+        'expected': inspected['receipt'],
+        'decision': 'approve',
+      }),
+      throwsStateError,
+    );
     final listing = reopened.config({
       'type': 'agent',
       'request': {'action': 'list', 'head': bound},

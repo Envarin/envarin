@@ -718,6 +718,8 @@ const stepLabels = {
   'provision': 'Provision device',
   'receive': 'Receive access',
   'open': 'Confirm device code',
+  'nominate': 'Add reviewer',
+  'review': 'Verify and open',
 };
 
 class _Binding extends StatelessWidget {
@@ -789,6 +791,10 @@ class _DecisionState extends State<_Decision> {
                 'approve' => 'Authorize this specific device for provisioning.',
                 'provision' =>
                   'Release the encrypted test key to this device. Each configuration set still needs a separate grant.',
+                'nominate' =>
+                  'This device will receive encrypted change messages and can vote in this environment. Adding it invalidates pending changes for this project.',
+                'review' =>
+                  'Confirm the original device binding before opening the signed change summary.',
                 'open' =>
                   'Check the original device binding before opening this set.',
                 _ =>

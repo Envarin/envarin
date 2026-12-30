@@ -1,6 +1,6 @@
 # Configuration change control
 
-The native CLI and matching Community server exercise publication controls with synthetic data. See the server checkout's `examples/lab/changes.md` for the walkthrough. This experiment extends the [atomic reference resolver](references-v1.md) and [project provisioning](project-v1.md).
+The [connected Flutter workspace](../apps/flutter/README.md#review-and-publish-governed-changes), native CLI and matching Community server exercise publication controls with synthetic data. See the server checkout's `examples/lab/changes.md` for the walkthrough. This experiment extends the [atomic reference resolver](references-v1.md) and [project provisioning](project-v1.md).
 
 ## Policy evaluation
 
@@ -28,9 +28,17 @@ The [native vault](../crypto/core/src/scenario/project/configuration/governance.
 
 Reviewer identities are Keycloak issuer and subject pairs within the lab. Multiple invitations, devices or relationships for one subject contribute one vote per environment. Both the applying owner and the author of the underlying replacement proposal are excluded across relationships. The internal minimum counts only reviewers acting through the project owner's organization. Service tokens cannot vote. Different accounts belonging to one natural person are not linked by this prototype.
 
+## Connected workspace
+
+The owner sees governed history for any affected set. When a downstream set appears in a batch, **Changes** routes decisions to the original target after checking the signed revisions. The reviewer inbox uses the selected relationship and device to find active reviewer invitations and queries pending notes per invitation. An approval already recorded through another invitation for the same issuer, subject and environment appears as a prior vote.
+
+The workspace opens notes locally in the same Rust engine on native and WebAssembly. It compares the signed scope, target, requirements and revisions with the selected context and server metadata. Before a decision the client reopens the note and requires the exact receipt shown at review. This includes owner publication and cancellation. The owner signs the release for Agent batches. The client never submits decrypted messages or configuration entries with a decision.
+
+The API supplies vote totals and internal counts per environment. Those counts and display names are informational. Only the server's locked publication check determines whether a change is admissible. Reviewers receive no additional access to set titles, keys or values. After successful publication, the owner client runs the same managed share refresh as the CLI.
+
 ## Batches with enrolled Agents
 
-The owner CLI also answers a policy challenge for immediate publication whenever a batch contains Agent inputs. Signing an empty policy requires no message. The server verifies the owner-certified rules and reviewer roster against its locked plan. It stores the manifest, policy, approvals and any required owner publication signature with the job. See [independent Agent verification](agent-v1.md#independent-governance-and-replay-checks) for the local quorum checks and checkpoint lifecycle.
+The owner CLI and connected workspace also answer a policy challenge for immediate publication whenever a batch contains Agent inputs. Signing an empty policy requires no message. The server verifies the owner-certified rules and reviewer roster against its locked plan. It stores the manifest, policy, approvals and any required owner publication signature with the job. See [independent Agent verification](agent-v1.md#independent-governance-and-replay-checks) for the local quorum checks and checkpoint lifecycle.
 
 ## History and trust boundaries
 

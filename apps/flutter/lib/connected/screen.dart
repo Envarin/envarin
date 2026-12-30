@@ -18,11 +18,15 @@ part 'sharing.dart';
 part 'policy.dart';
 part 'agents.dart';
 part 'agent_forms.dart';
+part 'changes.dart';
+part 'change_dialogs.dart';
 
 enum PageId {
   identities('Relationships', LucideIcons.contact),
   projects('Projects', LucideIcons.box),
   config('Configuration', LucideIcons.slidersHorizontal),
+  changes('Changes', LucideIcons.gitPullRequest),
+  reviews('Review inbox', LucideIcons.inbox),
   agents('Agents', LucideIcons.server),
   sharing('Recipient access', LucideIcons.share2),
   devices('Devices', LucideIcons.laptop),
@@ -54,7 +58,8 @@ class _ConnectedState extends State<ConnectedScreen>
   List<Json> rows = [], invites = [], envs = [], sets = [];
   bool busy = false;
   Timer? expiry, mask, agentTimer;
-  Json? roster;
+  Json? roster, changeRules;
+  List<Json> submissions = [], reviewers = [];
   DateTime? agentsChecked;
   String? visible, plain;
   int generation = 0, focusVersion = 0;
@@ -109,6 +114,9 @@ class _ConnectedState extends State<ConnectedScreen>
 
   void clear() {
     hide();
+    submissions = [];
+    reviewers = [];
+    changeRules = null;
     roster = null;
     agentsChecked = null;
     doc = null;
@@ -179,6 +187,10 @@ class _ConnectedState extends State<ConnectedScreen>
         403 =>
           'Access denied. Refresh your relationships and check device enrollment and permissions.',
         404 => 'This resource is unavailable. Refresh to see the current list.',
+        463 =>
+          'The change summary does not match the signed evidence. No action was taken.',
+        409 when page == PageId.changes || page == PageId.reviews =>
+          'The change or approval requirements have moved. Refresh and check the current status before retrying.',
         409 when readingShare =>
           'This share has changed. Refresh Recipient access and check the latest revision.',
         409 =>
@@ -219,8 +231,8 @@ class _ConnectedState extends State<ConnectedScreen>
 
   Future<void> load(PageId next) async {
     final preserve =
-        [PageId.config, PageId.agents].contains(page) &&
-        [PageId.config, PageId.agents].contains(next);
+        [PageId.config, PageId.agents, PageId.changes].contains(page) &&
+        [PageId.config, PageId.agents, PageId.changes].contains(next);
     final selected = preserve ? (doc?['set'] as String?) : null;
     final environment = preserve ? env : null;
     clear();
@@ -241,6 +253,9 @@ class _ConnectedState extends State<ConnectedScreen>
         rows = await ws.devices();
       case PageId.members:
         rows = await ws.members();
+      case PageId.reviews:
+        await loadInbox();
+      case PageId.changes:
       case PageId.agents:
       case PageId.config:
         await loadConfig(set: selected, environment: environment);
@@ -251,6 +266,9 @@ class _ConnectedState extends State<ConnectedScreen>
     final pid = project!['id'] as String;
     final previous = set ?? doc?['set'];
     final target = environment ?? env;
+    submissions = [];
+    reviewers = [];
+    changeRules = null;
     roster = null;
     agentsChecked = null;
     doc = null;
@@ -280,6 +298,7 @@ class _ConnectedState extends State<ConnectedScreen>
     }
     doc = head;
     view = data;
+    if (page == PageId.changes) await loadChanges(head);
     if (page == PageId.agents && env != 'base') {
       final current = await ws.agentOverview(head, env);
       if (!mounted || session == null || doc != head) return;
@@ -289,7 +308,9 @@ class _ConnectedState extends State<ConnectedScreen>
   }
 
   Future<void> refresh() =>
-      [PageId.config, PageId.agents].contains(page) ? loadConfig() : load(page);
+      [PageId.config, PageId.agents, PageId.changes].contains(page)
+      ? loadConfig()
+      : load(page);
   String get scope => env == 'base'
       ? 'Base configuration'
       : envs.firstWhere((e) => e['id'] == env)['name'];
@@ -400,7 +421,7 @@ class _ConnectedState extends State<ConnectedScreen>
       if (!delete) ...{'environment': env, 'value': data['value']},
     }, data['message']);
     notice = result['status'] == 'pending'
-        ? 'Submitted for approval. The active revision is unchanged.'
+        ? 'Submitted for approval. Open Changes to track and publish it.'
         : 'Saved revision ${result["revision"]}.';
     final summary = result['distribution'];
     if (summary != null) {
@@ -633,6 +654,10 @@ class _ConnectedState extends State<ConnectedScreen>
                               const SizedBox(height: 20),
                               if (page == PageId.sharing)
                                 ...sharing()
+                              else if (page == PageId.reviews)
+                                ...reviewInbox()
+                              else if (page == PageId.changes)
+                                ...changesPage()
                               else if (page == PageId.agents)
                                 ...agentsPage()
                               else if (page == PageId.config)
@@ -689,7 +714,11 @@ class _ConnectedState extends State<ConnectedScreen>
             for (final item in PageId.values)
               if (item == PageId.identities ||
                   ws.membership != null &&
-                      (![PageId.config, PageId.agents].contains(item) ||
+                      (![
+                            PageId.config,
+                            PageId.agents,
+                            PageId.changes,
+                          ].contains(item) ||
                           project != null && ws.membership!['owner'] == true) &&
                       (![PageId.members, PageId.projects].contains(item) ||
                           ws.membership!['owner'] == true))

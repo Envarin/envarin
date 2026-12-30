@@ -8,6 +8,7 @@ import 'auth.dart';
 
 part 'access.dart';
 part 'agent_workspace.dart';
+part 'change_workspace.dart';
 
 String _identifier() {
   final random = Random.secure();

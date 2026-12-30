@@ -8,7 +8,7 @@ class _Principal {
 Widget _changeNote(ValueChanged<String> onChanged) => TextFormField(
   decoration: const InputDecoration(
     labelText: 'Commit message',
-    hintText: 'Required by some environment policies',
+    hintText: 'Reviewers can read this. Omit keys and values.',
   ),
   maxLines: 2,
   autocorrect: false,

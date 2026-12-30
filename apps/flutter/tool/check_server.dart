@@ -432,6 +432,96 @@ Future<void> exerciseAgent(
   );
   final set = await owner.createSet(project, 'Agent fixture');
   Future<Json> current() => owner.head(project, set);
+  await owner.nominate(outgoing, code);
+  final reviewer = (await recipient.accessList()).singleWhere(
+    (r) => r['id'] == active['id'],
+  );
+  check(reviewer['reviewer'] == true);
+  await owner.configureChanges(env, 'approval', set: set, approvals: 1);
+  check(
+    (await owner.changePolicy(env))['reviewers'].single['invitation'] ==
+        active['id'],
+  );
+  Future<Json> pending() async =>
+      (await owner.changes(set)).singleWhere((c) => c['state'] == 'pending');
+  Future<ChangeSummary> review() async => recipient.inspectChange(
+    project,
+    (await recipient.reviews(reviewer)).single,
+    reviewer: reviewer,
+    code: code,
+  );
+  Future<Json> submit() async => owner.edit(await current(), {
+    'action': 'add',
+    'kind': 'config',
+    'name': 'PENDING_ONLY',
+    'value': 'withheld',
+    'environment': env,
+  }, 'Request review');
+  await submit();
+  final rejected = await review();
+  check(rejected.message == 'Request review' && !rejected.canPublish);
+  await recipient.decideChange(rejected, 'reject', reviewer: reviewer);
+  check((await owner.changes(set)).first['state'] == 'rejected');
+  await submit();
+  await owner.decideChange(
+    await owner.inspectChange(project, await pending()),
+    'cancel',
+  );
+  check((await owner.changes(set)).first['state'] == 'cancelled');
+  await submit();
+  await owner.configureChanges(env, 'approval', set: set, approvals: 1);
+  check((await owner.changes(set)).first['state'] == 'stale');
+
+  // An ordinary governed edit must leave the previous share usable through
+  // voting, then follow the existing distribution policy on publication.
+  final config = await owner.createSet(project, 'Governed settings');
+  await owner.edit(await owner.head(project, config), {
+    'action': 'add',
+    'kind': 'config',
+    'name': 'CHECK_TIMEOUT',
+    'environment': env,
+    'value': '30',
+  }, '');
+  await owner.share(outgoing, config, 2, {'config.read'}, code);
+  Future<String> timeout() async {
+    final grant = (await recipient.received(
+      active,
+    )).singleWhere((g) => g['set_id'] == config);
+    return (await recipient.readShared(
+      active,
+      grant,
+    ))['entries'].single['value'];
+  }
+
+  await owner.configureChanges(env, 'approval', approvals: 1);
+  final original = await owner.head(project, config);
+  final update = <String, dynamic>{
+    'action': 'replace',
+    'environment': env,
+    'value': '45',
+    'entry': owner.view(original, env)['entries'].single['id'],
+  };
+  await denied(owner.edit(original, update, ''), 428);
+  await owner.edit(original, update, 'Apply staging change');
+  final request = (await owner.changes(config)).single;
+  check(request['revision'] == '3' && await timeout() == '30');
+  await denied(
+    recipient.inspectChange(
+      project,
+      request,
+      reviewer: reviewer,
+      code: 'wrong',
+    ),
+    460,
+  );
+  await recipient.decideChange(await review(), 'approve', reviewer: reviewer);
+  check(await timeout() == '30');
+  final ready = await owner.inspectChange(project, request);
+  check(ready.canPublish && !ready.delegated);
+  final release = await owner.decideChange(ready, 'publish');
+  check(release['distribution']['refreshed'] == 1 && await timeout() == '45');
+  await denied(owner.decideChange(ready, 'publish'), 409);
+  await owner.configureChanges(env, 'immediate');
   final first = await current();
   final added = await owner.enrollAgent(
     first,
@@ -441,6 +531,28 @@ Future<void> exerciseAgent(
     'Enroll delivery worker',
   );
   final binding = added['binding'];
+  check(added['status'] == 'pending' && (await current())['revision'] == 1);
+  final before = await owner.inspectChange(project, await pending());
+  check(before.delegated && !before.canPublish);
+  await denied(owner.decideChange(before, 'publish'), 409);
+  final requested = await review();
+  check(!requested.voted && requested.message == 'Enroll delivery worker');
+  await recipient.decideChange(requested, 'approve', reviewer: reviewer);
+  check(
+    (await review()).voted &&
+        (await recipient.reviews(reviewer)).single['decision'] == 'approve',
+  );
+  await denied(
+    recipient.decideChange(requested, 'reject', reviewer: reviewer),
+    409,
+  );
+  final approved = await owner.inspectChange(project, await pending());
+  check(approved.canPublish && approved.requirements.single.internal == 0);
+  await owner.decideChange(approved, 'publish');
+  check((await recipient.reviews(reviewer)).isEmpty);
+  await owner.configureChanges(env, 'immediate', set: set);
+  await owner.removeReviewer(active['id']);
+  check((await owner.changePolicy(env))['reviewers'].isEmpty);
   await denied(owner.removeAgent(first, binding, ''), 409);
   final published = await current();
   final overview = await owner.agentOverview(published, env);
