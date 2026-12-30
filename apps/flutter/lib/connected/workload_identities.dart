@@ -5,6 +5,7 @@ const _identityTabs = {
   'kubernetes': 'Kubernetes',
   'github': 'GitHub Actions',
   'devices': 'Device protection',
+  'trust': 'Remote attestation',
 };
 
 extension _WorkloadIdentities on _ConnectedState {
@@ -55,11 +56,13 @@ extension _WorkloadIdentities on _ConnectedState {
                   'vault' => LucideIcons.database,
                   'github' => LucideIcons.gitBranch,
                   'devices' => LucideIcons.shieldCheck,
+                  'trust' => LucideIcons.fingerprint,
                   _ => LucideIcons.box,
                 },
                 entry.value,
                 () => run(() async {
                   workloadTab = entry.key;
+                  if (trustTab) await pollTrust();
                 }),
                 primary: entry.key == workloadTab,
               ),
@@ -92,7 +95,9 @@ extension _WorkloadIdentities on _ConnectedState {
               withdraw: () => run(() => withdraw(row)),
             ),
           ],
-        ] else if (workloadTab == 'devices')
+        ] else if (trustTab)
+          ...trustPage()
+        else if (workloadTab == 'devices')
           devicePanel()
         else
           ...federationPanel(),

@@ -1572,6 +1572,37 @@ Future<void> exerciseLease(
       jsonEncode(input['contact']),
     ),
   );
+  final trust = input['trust'] as Json?;
+  TrustRecord? initial;
+  BootPolicy policy(String pin, String ak, String digest, int silence) =>
+      BootPolicy(
+        purpose: 'workload',
+        client: machine.client,
+        subject: machine.subject,
+        pin: pin,
+        ak: ak,
+        pcrs: '7',
+        digest: digest,
+        seconds: 45,
+        silence: silence,
+      );
+  if (trust != null) {
+    await denied(recipient.trustInventory(active, env), 403);
+    initial = await owner.authorizeDevice(
+      active,
+      env,
+      machine.target,
+      policy(machine.pin, trust['keys'][0], trust['old'], 300),
+    );
+    check(initial.seen == null && !initial.suspended);
+    final reserve = trust['reserve'][0];
+    await owner.authorizeDevice(
+      active,
+      env,
+      newWorkloadTarget(),
+      policy(reserve['pin'], reserve['ak'], trust['old'], 30),
+    );
+  }
   final issued = await owner.publishRelease(active, env, machine);
   stdout.writeln(jsonEncode({'id': issued.id, 'receipt': issued.receipt}));
   check(stdin.readLineSync() == 'CLEAN');
@@ -1584,7 +1615,90 @@ Future<void> exerciseLease(
         report['lease']['renewed'] == true &&
         report['lease']['cleanup'] == true,
   );
-  await owner.withdrawRelease(set, issued.id);
+  if (trust != null) {
+    final list = await owner.trustInventory(active, env);
+    check(list.singleWhere((r) => r.target == machine.target).seen != null);
+    stdout.writeln('DRIFT');
+    final replacement = jsonDecode(stdin.readLineSync()!);
+    final inventory = await owner.trustInventory(active, env);
+    final old = inventory.singleWhere((r) => r.target == machine.target);
+    final silent = inventory.singleWhere((r) => r.target != machine.target);
+    check(silent.suspended && silent.reason == 'silence');
+    check(
+      old.suspended &&
+          old.reason == 'measurement' &&
+          old.signedId == initial!.stateId,
+    );
+    final next = policy(
+      replacement['pin'],
+      trust['keys'][1],
+      trust['new'],
+      300,
+    );
+    await denied(
+      owner.authorizeDevice(
+        active,
+        env,
+        machine.target,
+        old.policy,
+        previous: old,
+      ),
+      481,
+    );
+    await denied(
+      owner.authorizeDevice(
+        active,
+        env,
+        machine.target,
+        next,
+        previous: initial,
+      ),
+      409,
+    );
+    final profile = owner.enrollWorkload(
+      active,
+      env,
+      'Replacement',
+      machine.target,
+      agentPrincipal(
+        machine.client,
+        machine.subject,
+        next.pin,
+        jsonEncode(replacement['contact']),
+      ),
+    );
+    final recovered = await owner.authorizeDevice(
+      active,
+      env,
+      machine.target,
+      next,
+      previous: old,
+    );
+    check(
+      recovered.baseline['fields'][4] == old.stateId && recovered.seen == null,
+    );
+    await denied(owner.publishRelease(active, env, machine), 403);
+    final fresh = await owner.publishRelease(active, env, profile);
+    stdout.writeln(jsonEncode({'id': fresh.id, 'receipt': fresh.receipt}));
+    check(stdin.readLineSync() == 'RECOVERED');
+    check(
+      (await owner.trustInventory(
+            active,
+            env,
+          )).singleWhere((r) => r.target == machine.target).seen !=
+          null,
+    );
+    check(
+      (await owner.releases(
+            set,
+            env,
+          )).singleWhere((r) => r['id'] == issued.id)['withdrawn'] ==
+          true,
+    );
+    await owner.withdrawRelease(set, fresh.id);
+  } else {
+    await owner.withdrawRelease(set, issued.id);
+  }
   await owner.configureChanges(env, 'immediate', set: set);
   await owner.submitPrepared(
     await owner.prepareLease(active, env, null),

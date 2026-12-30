@@ -948,6 +948,111 @@ void main() {
       expect(output['submit-oidc.yml'], isNot(contains('PASSWORD')));
     },
   );
+
+  const testAk =
+      'MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAny0pGHcFJ+91QTNA7mVxFt/zJ4A8sbz7qMyK376dL3MUyWgCOangnT9ssgRLeyjtY+ShKLuKPBwHkoc04AudF6B4agq6jpZVkGugaG7MxSCe/4EdKUp9mEQ9+83JRAFk5i1OIoYxAXt4YLP4eAXW6hbDwMUGai2JBxNGiJ+ZRAus+v7gqmp7F93CGh6gMYkFc85zoEXtCyZzpSsa+/VadiCwwifyPzRKwoPOlM4OpgnKypbsYrnR6KpCIRCINKfV04adoqs0HCsPSMOzIB0DoHu+rQEoJMBGl5TVsM6MG4abEVg37wzqDwdoyFPT+oP1MbGLSb/PpXnAB+QXFrSNewIDAQAB';
+  BootPolicy boot({
+    String pcrs = '0,7',
+    String? verifier,
+    String purpose = 'workload',
+    int seconds = 45,
+    int silence = 300,
+    String? measurement,
+    String? devicePin,
+  }) => BootPolicy(
+    purpose: purpose,
+    client: 'payments-deployer',
+    subject: subject,
+    pin: devicePin ?? pin,
+    ak: testAk,
+    pcrs: pcrs,
+    digest: measurement ?? sha256.convert(List.filled(64, 0)).toString(),
+    seconds: seconds,
+    silence: silence,
+    verifier: verifier,
+  );
+
+  test(
+    'measured boot requires ordered PCRs, bounded TTL and separate verifier settings',
+    () {
+      for (final selection in ['0, 7', '7,0', '7,7', '-1', '24', '01', '']) {
+        expect(() => boot(pcrs: selection), throwsFormatException);
+      }
+      for (final ttl in [14, 121]) {
+        expect(() => boot(seconds: ttl), throwsFormatException);
+      }
+      for (final timeout in [-1, 1, 29, 604801]) {
+        expect(() => boot(silence: timeout), throwsFormatException);
+      }
+      expect(() => boot(measurement: 'A' * 64), throwsFormatException);
+      expect(() => boot(verifier: pin), throwsFormatException);
+      expect(() => boot(devicePin: 'not a pin'), throwsFormatException);
+      final public = base64.encode([
+        ...base64.decode('MCowBQYDK2VwAyEA'),
+        ...List.filled(32, 2),
+      ]);
+      final policy = boot(silence: 0, verifier: public);
+      expect(
+        () => policy.runtime('0x81000011', '/opt/quote', null),
+        throwsFormatException,
+      );
+      expect(
+        () => policy.runtime('0x81000011', 'relative', '/opt/verifier'),
+        throwsFormatException,
+      );
+      expect(
+        policy.runtime(
+          '0x81000011',
+          '/opt/quote',
+          '/opt/verifier',
+        )['ENVARIN_PCRS'],
+        '0,7',
+      );
+      final fields = policy.fields(
+        testSet,
+        subject,
+        subject,
+        testSet,
+        'initial',
+      );
+      expect(fields.sublist(12), ['workload', '0', public]);
+      expect(BootPolicy.read(fields.take(12).toList()).silence, 0);
+    },
+  );
+
+  testWidgets(
+    'witness policies require explicit project impact and key verification',
+    (tester) async {
+      tester.view.physicalSize = const Size(920, 1200);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: theme(),
+          home: Scaffold(
+            body: TrustConfirmation(
+              policy: boot(purpose: 'witness'),
+              target: testSet,
+              scope: 'DoctorBox / Production',
+            ),
+          ),
+        ),
+      );
+      expect(
+        find.textContaining('all audit witnesses across this project'),
+        findsOneWidget,
+      );
+      FilledButton button() =>
+          tester.widget<FilledButton>(find.byType(FilledButton));
+      expect(button().onPressed, isNull);
+      await tester.tap(find.byType(CheckboxListTile).first);
+      await tester.pumpAndSettle();
+      expect(button().onPressed, isNull);
+      await tester.tap(find.byType(CheckboxListTile).last);
+      await tester.pumpAndSettle();
+      expect(button().onPressed, isNotNull);
+    },
+  );
   Json reviewRow(
     String category,
     String target,
@@ -2964,6 +3069,81 @@ void main() {
       throwsStateError,
     );
     final input = {'head': source, 'environment': relation};
+
+    final policyFields = boot().fields(
+      project,
+      relation,
+      subject,
+      testSet,
+      'initial',
+    );
+    final signedPolicy = deployment('sign_baseline', {
+      ...input,
+      'fields': policyFields,
+    });
+    final inventory = {
+      ...signedPolicy,
+      'target_id': subject,
+      'id': testSet,
+      'state': 'active',
+      'digest': policyFields[10],
+      'checked': instant,
+      'ordinal': 42,
+      'deadline': instant + 300,
+    };
+    TrustRecord readPolicy(Json row) =>
+        TrustRecord.verify(reopened, source, relation, row);
+    final enrolledPolicy = readPolicy(inventory);
+    expect(enrolledPolicy.status(instant), 'Awaiting proof');
+    expect(enrolledPolicy.status(instant + 300), 'Deadline passed');
+    expect(enrolledPolicy.baseline['owner'], isNotNull);
+    expect(
+      readPolicy({...inventory, 'seen': instant}).status(instant),
+      'Proof recorded',
+    );
+    final suspended = readPolicy({
+      ...inventory,
+      'id': set,
+      'state': 'suspended',
+      'reason': 'measurement',
+    });
+    expect(suspended.status(instant), 'Suspended');
+    expect(
+      () => boot(devicePin: bytes(32)).checkReplacement(suspended),
+      throwsA(isA<Failure>()),
+    );
+    for (final changes in <Json>[
+      {'target_id': relation},
+      {'digest': 'a' * 64},
+      {'state': 'suspended'},
+      {
+        'fields': [...policyFields]..[10] = 'b' * 64,
+      },
+      {
+        'proof': {...signedPolicy['proof'], 'ml_dsa_65': bytes(3309)},
+      },
+      {
+        'proof': {...signedPolicy['proof'], 'ed25519': bytes(64)},
+      },
+    ]) {
+      expect(
+        () => readPolicy({...inventory, ...changes}),
+        throwsA(isA<Failure>()),
+      );
+    }
+    expect(
+      () => deployment('sign_baseline', {
+        ...input,
+        'environment': subject,
+        'fields': policyFields,
+      }),
+      throwsStateError,
+    );
+    expect(
+      () => deployment('trust', {'fields': policyFields}),
+      throwsStateError,
+    );
+    expect(() => deployment('attest', {}), throwsStateError);
     final overview = deployment('overview', input);
     expect(
       overview.keys,

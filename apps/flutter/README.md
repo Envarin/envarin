@@ -156,6 +156,19 @@ Open **Workload identities → Device protection** for the selected set and envi
 
 Editing a draft changes the profile bytes. Preserve the original and provision replacements in new directories. Forgetting a draft has no effect on a running host or its grants.
 
+#### Require remote attestation
+
+Open **Workload identities → Remote attestation** in the connected owner workspace. Select an environment and set. The set establishes owner access and supplies the deployment profiles and release list. **The first policy immediately restricts all services of its purpose across the environment. Witness policies restrict the entire project.** Inventory shows policies administered in the selected environment. Check other environments for existing witness policies before enrolling one.
+
+1. For a deployment, open the encrypted workload profile or enroll and independently verify `device.public`. Choose **Set policy** for that target. For an Agent, Schema CI client or audit witness, select the purpose and enter its dedicated service account and verified device pin. Use the witness device pin, separate from the audit checkpoint pin.
+2. Enter the independently approved TPM key and expected composite from a known-good reference image. Follow [the measurement format](../../protocol/workload-trust.md#enroll-a-deployment). Configure a 15–120 second ticket lifetime and optional silence limit. The limit starts at enrollment. Allow enough time for initial rollout. Zero disables silence monitoring only.
+3. Review the scope, keys, measurements and service identity. Signing immediately applies the policy. Save the confirmed ID. **Signed baseline** exports the owner authorization with its two signatures and public contact. For an independent verifier, install that file after checking the ID and owner fingerprint out of band. **Quote settings** prepares the workload environment and, for CI, a fragment to merge into the private runner profile. The operator must install the trusted helper and configure the TPM and any verifier relay.
+4. Monitor last proof, deadline and reason. Flutter refreshes the active tab every 30 seconds while the workspace is foregrounded and idle. The server enforces the policy while Flutter is closed. Signatures cover the baseline. The server reports health and state changes. Check the independently witnessed audit trail before acting on an incident.
+
+**Recovery.** Isolate the affected host and rotate exposed credentials. Withdraw affected releases and check other sets. Provision a separate device directory and a fresh TPM key. Choose **Recover device** for a suspension or **Replace device** for planned replacement. Verify both new keys independently. Flutter retains the original target, checks the latest state ID and confirms the signed replacement with the server. A new measurement alone cannot restore access to a suspended key pair.
+
+Save the new encrypted workload profile. Publish a new release for each affected set and verify the replacement's first successful proof and runtime report. Reissue Agent or CI assignments separately and restore witness checkpoints from trusted history. If submission was interrupted, refresh the inventory and compare the device pin and state before retrying. Keep the existing vault isolated until recovery is complete. A replacement cannot recall secrets already delivered.
+
 ### Monitor and manage secret rotation
 
 Use matching web or desktop, server and Agent builds with schema V21. On the owner device open **Secret rotation** and choose a set and environment. Agent reports refresh every 30 seconds. Stored credentials require an explicit status check.

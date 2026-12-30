@@ -358,7 +358,13 @@ impl Account {
                             && matches!(
                                 operation["request"]["action"].as_str(),
                                 Some(
-                                    "overview" | "enroll" | "open_profile" | "publish" | "evidence"
+                                    "overview"
+                                        | "enroll"
+                                        | "open_profile"
+                                        | "publish"
+                                        | "evidence"
+                                        | "sign_baseline"
+                                        | "verify_baseline"
                                 )
                             ) => {}
                     Some("show" | "read")

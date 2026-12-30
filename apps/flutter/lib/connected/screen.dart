@@ -36,6 +36,8 @@ part 'deployments.dart';
 part 'workload_identities.dart';
 part 'workload_forms.dart';
 part 'device_forms.dart';
+part 'trust.dart';
+part 'trust_forms.dart';
 part 'device_protection.dart';
 part 'deployment_forms.dart';
 part 'schema_editor.dart';
@@ -95,6 +97,9 @@ class _ConnectedState extends State<ConnectedScreen>
   ConnectedWorkspace get ws => session!;
   PageId page = PageId.identities;
   String workloadTab = 'vault';
+  List<TrustRecord>? trustRows;
+  DateTime? trustChecked;
+  bool get trustTab => page == PageId.workloads && workloadTab == 'trust';
   Json? project, doc, view;
   Json? selectedInvite, receivedGrant;
   final List<Json> availableShares = [];
@@ -133,14 +138,21 @@ class _ConnectedState extends State<ConnectedScreen>
     WidgetsBinding.instance.addObserver(this);
     agentTimer = Timer.periodic(const Duration(seconds: 30), (_) {
       if (page == PageId.audit && mounted && !busy) setState(() {});
-      if ((agentPage || page == PageId.recertification) &&
+      if ((agentPage || page == PageId.recertification || trustTab) &&
           env != 'base' &&
           session != null &&
           !busy &&
           mounted &&
           WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed &&
           ModalRoute.of(context)?.isCurrent == true) {
-        run(agentPage ? pollAgents : pollReviews, automatic: true);
+        run(
+          trustTab
+              ? pollTrust
+              : agentPage
+              ? pollAgents
+              : pollReviews,
+          automatic: true,
+        );
       }
     });
     run(() => login(true));
@@ -182,6 +194,8 @@ class _ConnectedState extends State<ConnectedScreen>
     hide();
     graph = null;
     releases = [];
+    trustRows = null;
+    trustChecked = null;
     schema = null;
     schemaVersion = null;
     revisions = null;
@@ -271,6 +285,14 @@ class _ConnectedState extends State<ConnectedScreen>
           'The assignment, journal or pending request has changed. Refresh before deciding again.',
         478 =>
           'Invalid workload profile or federation plan. Check the trusted issuer, audience, paths and exact client subjects.',
+        481 =>
+          'Use the same target and purpose with a new Envarin device pin and a new TPM attestation key.',
+        482 =>
+          'Could not verify an owner-signed trust baseline. Check the owner device and audit history.',
+        483 =>
+          'Enrollment could not be confirmed. Refresh trust status before retrying.',
+        409 when trustTab =>
+          'The policy or revision changed, or a historical key was reused. Refresh and verify both replacement keys.',
         480 =>
           'Check the device profile, trusted URLs, provider settings and independent device directories.',
         479 =>
@@ -399,6 +421,8 @@ class _ConnectedState extends State<ConnectedScreen>
     final target = environment ?? env;
     graph = null;
     releases = [];
+    trustRows = null;
+    trustChecked = null;
     schema = null;
     schemaVersion = null;
     revisions = null;
@@ -467,7 +491,7 @@ class _ConnectedState extends State<ConnectedScreen>
       if (page == PageId.workloads) {
         roster = await ws.agentOverview(head, env);
       }
-      if (page == PageId.deployments || page == PageId.workloads) {
+      if (page == PageId.deployments || page == PageId.workloads && !trustTab) {
         releases = await ws.releases(head['set'], env);
         await ws.head(pid, head['set'], revision: head['revision']);
       }
@@ -475,6 +499,7 @@ class _ConnectedState extends State<ConnectedScreen>
       doc = head;
       schema = result;
       schemaVersion = head['revision'];
+      if (trustTab) await pollTrust();
       return;
     }
     final data = ws.view(head, env);

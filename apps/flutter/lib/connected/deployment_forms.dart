@@ -4,11 +4,13 @@ class WorkloadDialog extends StatefulWidget {
   final String scope;
   final Future<XFile?> Function()? pick;
   final DevicePlan? device;
+  final TrustRecord? replacement;
   const WorkloadDialog({
     super.key,
     required this.scope,
     this.pick,
     this.device,
+    this.replacement,
   });
   @override
   State<WorkloadDialog> createState() => _WorkloadState();
@@ -17,7 +19,8 @@ class WorkloadDialog extends StatefulWidget {
 class _WorkloadState extends State<WorkloadDialog> {
   final form = GlobalKey<FormState>();
   late final principal = _Principal()..client = widget.device?.client ?? '';
-  String name = '', target = newWorkloadTarget();
+  String name = '';
+  late String target = widget.replacement?.target ?? newWorkloadTarget();
   bool loading = false;
   String? error;
   Future<void> read() async {
@@ -95,7 +98,9 @@ class _WorkloadState extends State<WorkloadDialog> {
   @override
   Widget build(BuildContext context) => AlertDialog(
     scrollable: true,
-    title: const Text('Enroll workload'),
+    title: Text(
+      widget.replacement == null ? 'Enroll workload' : 'Verify replacement',
+    ),
     content: SizedBox(
       width: 510,
       child: Form(
@@ -111,10 +116,15 @@ class _WorkloadState extends State<WorkloadDialog> {
               style: small,
             ),
             field('Workload name', (v) => name = v),
-            field('Target ID', (v) => target = v, initial: target, uuid: true),
+            if (widget.replacement == null)
+              field('Target ID', (v) => target = v, initial: target, uuid: true)
+            else
+              Text('Retained target  ·  $target', style: mono),
             const SizedBox(height: 6),
-            const Text(
-              'Use the same target ID to replace an existing deployment.',
+            Text(
+              widget.replacement == null
+                  ? 'Use the same target ID to replace an existing deployment.'
+                  : 'Provision a new directory and verify both replacement keys independently. Never copy the retired vault.',
               style: small,
             ),
             if (widget.device == null)

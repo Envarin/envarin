@@ -8,6 +8,12 @@ The project owner must independently establish the device public fingerprint, TP
 
 This proof of concept pins an RSA AK and the composite measurement of selected SHA-256 PCRs. It checks a [TPM quote](https://tpm2-tools.readthedocs.io/en/latest/man/tpm2_quote.1/) and an independent Envarin device proof. The checks establish that both keys participated in the same challenge. A forwarded challenge can reach another host. An optional [customer verifier](../integrations/protection/VERIFICATION.md) validates an EK certificate chain, binds the AK by credential activation and checks a measured boot log against a signed quote. Neither path proves physical co-location or identifies the running application. A malicious API can withhold or ignore decisions. Remote attestation cannot recall previously delivered ciphertext or plaintext. Treat the runtime, operator provisioning and coordinator enforcement as trust boundaries.
 
+## Flutter owner workflow
+
+Use [the connected workspace](../apps/flutter/README.md#require-remote-attestation) with a matching Rust bridge and Quarkus server. The portable client signs a 15-field enrollment against the owner's verified revision and selected environment. The portable signing path excludes workload quotes and fleet staging. The owner inventory endpoint returns the latest owner authorization for the current keys separately from the service's reported state ID, effective digest, last proof and deadline. The client verifies Ed25519 and ML-DSA-65 locally before displaying a policy or allowing replacement. The inventory is a point-in-time report. A signature on the baseline does not establish freshness or completeness of the server response.
+
+Suspension creates a new state ID. Supply this current ID as the predecessor for a replacement. An enrollment signed for an earlier ID is stale. Flutter checks the latest snapshot before signing, and the database checks the predecessor and rejects reuse of historical keys when appending the decision. Verify the resulting baseline and reissue access before expecting a new proof.
+
 ## Enroll a deployment
 
 Use the matching server at migration V18. Start with a new test environment. Follow [protected device provisioning](../integrations/protection/README.md) to create the device. Retain the directory and independently verify the public fingerprint. A local unlock provider such as Azure Key Vault can be used alongside an independent TPM AK.

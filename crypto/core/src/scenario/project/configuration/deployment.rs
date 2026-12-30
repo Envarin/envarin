@@ -120,6 +120,17 @@ pub(super) enum Deployment {
     Trust {
         fields: Vec<String>,
     },
+    SignBaseline {
+        head: Head,
+        environment: String,
+        fields: Vec<String>,
+    },
+    VerifyBaseline {
+        project: String,
+        environment: String,
+        fields: Vec<String>,
+        proof: Signatures,
+    },
     Attest {
         nonce: String,
         receipt: String,
@@ -248,6 +259,38 @@ impl Deployment {
                 target,
                 stage,
             } => fleet::export(h, project, environment, target, stage),
+            // The portable owner can sign only a scoped enrollment, never
+            // an attestation, arbitrary trust payload or fleet transition.
+            Self::SignBaseline {
+                head,
+                environment,
+                fields,
+            } => {
+                head.open(h)?.validate()?;
+                ensure(
+                    fields.len() == 15
+                        && fields[0] == head.project
+                        && fields[1] == environment
+                        && fields.iter().all(|v| !v.is_empty() && v.len() <= 1024)
+                        && matches!(fields[12].as_str(), "workload" | "agent" | "ci" | "witness")
+                        && fields[7] != pin(h)?,
+                )?;
+                Self::Trust { fields }.execute(h)
+            }
+            Self::VerifyBaseline {
+                project,
+                environment,
+                fields,
+                proof,
+            } => {
+                ensure(
+                    matches!(fields.len(), 12 | 15 | 18)
+                        && fields[0] == project
+                        && fields[1] == environment,
+                )?;
+                check_both(&h.0.public(), &(VERSION, "workload-trust", &fields), &proof)?;
+                Ok(json!({"owner":{"signing":h.0.public(),"encryption":h.1.public()}}))
+            }
             Self::Trust { fields } => {
                 ensure(
                     matches!(fields.len(), 12 | 15 | 18)
