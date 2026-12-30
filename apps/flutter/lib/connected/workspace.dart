@@ -4,6 +4,10 @@ import 'package:crypto/crypto.dart';
 import 'package:envarin_crypto/rotation_manifest.dart';
 import 'package:envarin_crypto/distribution.dart';
 import 'package:envarin_crypto/account.dart';
+import 'package:envarin_crypto/owner_rotation.dart';
+import 'package:envarin_crypto/rotation_channel.dart';
+import 'package:envarin_crypto/rejected.dart';
+import 'package:http/http.dart' as http;
 import 'auth.dart';
 
 part 'access.dart';
@@ -11,6 +15,7 @@ part 'review_workspace.dart';
 part 'audit_workspace.dart';
 part 'agent_workspace.dart';
 part 'rotation_workspace.dart';
+part 'direct_workspace.dart';
 part 'change_workspace.dart';
 part 'history_workspace.dart';
 part 'reference_workspace.dart';
@@ -46,7 +51,9 @@ class ConnectedWorkspace {
   final _workloads = <(String, String), Map<String, WorkloadProfile>>{};
   final _receipts = <String, String>{};
   final _checkpoints = <String, ({Json head, Json? witness})>{};
+  DirectRotationSession? _direct;
   void lock() {
+    disconnectRotation();
     _checkpoints.clear();
     _workloads.clear();
     _receipts.clear();
@@ -248,8 +255,9 @@ class ConnectedWorkspace {
     String set,
     String project,
     Json batch,
-    String message,
-  ) async {
+    String message, {
+    String? changeId,
+  }) async {
     // Validation diagnostics can contain local fields. Only signed batches go on the wire.
     if (batch['status'] == 'blocked' ||
         batch['updates'] is! Map ||
@@ -279,7 +287,7 @@ class ConnectedWorkspace {
         'type': 'governance',
         'request': {
           'action': 'write',
-          'id': _identifier(),
+          'id': changeId ?? _identifier(),
           'project': project,
           'set': set,
           'scope': batch['scope'],

@@ -6,6 +6,8 @@ library;
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'rejected.dart';
+export 'rejected.dart';
 import 'envarin_crypto.dart' show Json;
 
 enum LabRole {
@@ -16,10 +18,6 @@ enum LabRole {
   deployment,
   recovery,
   member,
-}
-
-final class Rejected implements Exception {
-  const Rejected();
 }
 
 final class Participant {

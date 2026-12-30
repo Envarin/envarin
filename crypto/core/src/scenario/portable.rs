@@ -343,6 +343,14 @@ impl Account {
             } => {
                 let (holder, root) = self.0.as_ref().ok_or(Error::Denied)?;
                 match operation["type"].as_str() {
+                    // Keep the portable client on the owner side of rotation.
+                    Some("rotation")
+                        if reveal_entry.is_none()
+                            && operation["request"].get("delegated").is_none()
+                            && matches!(
+                                operation["request"]["action"].as_str(),
+                                Some("plan" | "open" | "seal")
+                            ) => {}
                     // Only owner-side deployment operations. Never expose the
                     // bulk snapshot, fetch, or workload signing paths here.
                     Some("deploy")

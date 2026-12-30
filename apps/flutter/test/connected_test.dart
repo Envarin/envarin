@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'package:envarin_crypto/rotation_channel.dart';
 import 'dart:typed_data';
 import 'package:envarin_formats/schema.dart';
 import 'package:file_selector/file_selector.dart';
@@ -167,6 +168,162 @@ void main() {
       );
       expect(find.text('Blocked'), findsOneWidget);
       expect(find.text('Check provider'), findsNothing);
+    },
+  );
+  const module = String.fromEnvironment('ENVARIN_MODULE');
+  if (module.isNotEmpty)
+    test(
+      'Browser pairs with a native rotation host and refuses replays',
+      () async {
+        final code = await http.read(Uri.parse(module).resolve('pair'));
+        final channel = RotationChannel.pair(code);
+        addTearDown(channel.close);
+        final request = await channel.seal({
+          'op': 'describe',
+          'owner': bytes(32),
+          'project': subject,
+          'environment': subject,
+        }, 0);
+        Future<http.Response> send() => http.post(
+          Uri.http('127.0.0.1:${channel.port}', '/rotation'),
+          headers: {'Content-Type': 'application/octet-stream'},
+          body: ascii.encode(request),
+        );
+        final response = await send();
+        expect(response.statusCode, 200);
+        final decoded = await channel.open(
+          ascii.decode(response.bodyBytes),
+          0,
+          replyTo: RotationChannel.responseTo(request),
+        );
+        expect(decoded['result']['secrets'].single['binding'], subject);
+        expect(jsonEncode(decoded), isNot(contains('/unused')));
+        expect((await send()).statusCode, 403);
+      },
+    );
+  test(
+    'Rotation channel rejects swapped directions, sequence and pairing keys',
+    () async {
+      final host = await RotationChannel.create(32341);
+      final client = RotationChannel.pair(await host.code());
+      final other = await RotationChannel.create(32341);
+      final packet = await host.seal({'value': 'fixture-private'}, 2);
+      expect(packet, isNot(contains('fixture-private')));
+      expect((await client.open(packet, 2))['value'], 'fixture-private');
+      await expectLater(client.open(packet, 1), throwsA(anything));
+      await expectLater(other.open(packet, 2), throwsA(anything));
+      await expectLater(
+        client.open(packet, 2, replyTo: 'response'),
+        throwsA(anything),
+      );
+      host.close();
+      client.close();
+      other.close();
+    },
+  );
+  final directItem = <String, dynamic>{
+    'binding': subject,
+    'max_age_seconds': 2592000,
+    'renew_before_seconds': 604800,
+    'targets': [
+      for (final target in ['payments', 'gateway'])
+        {
+          'set': target,
+          'client': 'deployment',
+          'pin': pin,
+          'instances': [subject],
+          'id': target,
+          'rollout': true,
+        },
+    ],
+  };
+  final directResult = <String, dynamic>{
+    'phase': 'deploying',
+    'cycle': testSet,
+    'status': 'ready-to-retire',
+    'releases': {
+      for (final target in ['payments', 'gateway'])
+        target: {
+          'revision': 4,
+          'dispatched': true,
+          'receipt': pin,
+          'release': subject,
+        },
+    },
+  };
+  final gate = DirectSnapshot(
+    directItem,
+    directResult,
+    pin,
+    instant,
+    observations: {
+      for (final target in ['payments', 'gateway']) target: {subject: 'match'},
+    },
+  );
+  testWidgets(
+    'Stored secrets require explicit retirement and surface mismatches',
+    (tester) async {
+      Widget board(DirectSnapshot snapshot) => MaterialApp(
+        theme: theme(),
+        home: Scaffold(
+          body: Builder(
+            builder: (context) => ListView(
+              children: [
+                DirectRotationCard(
+                  item: directItem,
+                  name: 'PRIVATE_API_KEY',
+                  labels: const {'payments': 'Payments', 'gateway': 'Gateway'},
+                  snapshot: snapshot,
+                  changes: () {},
+                  operate: (s) => showDialog<bool>(
+                    context: context,
+                    builder: (_) => DirectDecision(
+                      shown: s!,
+                      scope: 'Payments / Production',
+                      name: 'PRIVATE_API_KEY',
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+      await tester.pumpWidget(board(gate));
+      expect(find.textContaining('1/1 matched'), findsNWidgets(2));
+      await tester.tap(find.text('Retire previous'));
+      await tester.pumpAndSettle();
+      FilledButton confirm() => tester.widget<FilledButton>(
+        find.widgetWithText(FilledButton, 'Confirm retirement'),
+      );
+      expect(confirm().onPressed, isNull);
+      await tester.ensureVisible(find.byType(Checkbox));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byType(Checkbox));
+      await tester.pumpAndSettle();
+      expect(confirm().onPressed, isNotNull);
+      await tester.tap(find.text('Close'));
+      await tester.pumpAndSettle();
+      tester.view.physicalSize = const Size(360, 820);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      await tester.pumpWidget(
+        board(
+          DirectSnapshot(
+            directItem,
+            {...directResult, 'status': 'awaiting-adoption'},
+            pin,
+            instant,
+            observations: {
+              'gateway': {subject: 'mismatch'},
+            },
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('Retire previous'), findsNothing);
+      expect(find.textContaining('mismatch'), findsOneWidget);
+      expect(find.text('Check deployments'), findsOneWidget);
     },
   );
   Json reviewRow(

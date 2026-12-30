@@ -21,6 +21,7 @@ part 'policy.dart';
 part 'agents.dart';
 part 'rotations.dart';
 part 'rotation_forms.dart';
+part 'direct_rotations.dart';
 part 'recertification.dart';
 part 'review_forms.dart';
 part 'audit_dashboard.dart';
@@ -260,6 +261,10 @@ class _ConnectedState extends State<ConnectedScreen>
           'The current references or rules prevent this rollback. Check the source sets and try again.',
         409 when page == PageId.rotations =>
           'The assignment, journal or pending request has changed. Refresh before deciding again.',
+        476 =>
+          'Cannot reach the paired rotation host. Check the code, origin and policy, then start a fresh session.',
+        477 =>
+          'The provider or rotation journal could not be verified. Check deployment and credential status before retrying.',
         474 =>
           'A current signed report, active assignment and operator permission are required. Refresh and check the schedule.',
         475 =>

@@ -1,8 +1,8 @@
 # Rotate a secret across live deployments
 
-This proof of concept runs the coordinator on the customer host in a connected owner CLI. The provider creates overlapping credentials. Envarin updates the encrypted sets, obtains the required approvals, publishes releases and waits for signed workload checks. Only then does the coordinator request retirement and independently query the provider for both credential states.
+This proof of concept runs the coordinator on the customer host in the connected owner CLI or Flutter workspace. The provider creates overlapping credentials. Envarin updates the encrypted sets, obtains the required approvals, publishes releases and waits for signed workload checks. Only then does the coordinator request retirement and independently query the provider for both credential states.
 
-Use **synthetic data only**. Run the matching V18 server and CLI builds. The disposable lab in the server repository runs a complete example with a separate [API-key authority](../integrations/rotation/api_keys.py), two linked sets and a simulated deployment inbox. It creates and removes its own provider directory. No production service is contacted.
+Use **synthetic data only**. Run matching client and server builds with the V21 schema. The disposable lab in the server repository runs a complete example with a separate [API-key authority](../integrations/rotation/api_keys.py), two linked sets and a simulated deployment inbox. It creates and removes its own provider directory. No production service is contacted.
 
 ## Before starting
 
@@ -61,6 +61,24 @@ rotation-watch /private/rotation.json 60
 - **Watch** repeats ticks every 1–86400 seconds while the selected owner session remains usable. It reads the policy once and holds the unlock password in process memory. Stop it with Ctrl+C. On session expiry sign in again, select the same device and resume. This version has no unattended owner credential or background login.
 
 A policy supports up to 64 bindings. Each rotation supports 32 targets, 20 instances per target and 128 instances overall. The existing graph and packet size limits still apply. Keep the policy unchanged during a cycle.
+
+## Pair the Flutter owner device
+
+The [Flutter workflow](../apps/flutter/README.md#secrets-stored-in-envarin) uses the same policy, encrypted journal, cycle IDs, graph checks and rollout gates as the CLI. Flutter advances one binding at a time. Stop any CLI watcher before using it. The owner can start early and must explicitly authorize retirement after reviewing adoption. Reviewers use their usual independent identities and the signed change named `Rotate credential <cycle UUID>`.
+
+Start the adapter host from `apps/cli` on the owner computer. Use one of the following commands. For the browser, substitute the exact trusted Flutter origin, including its port when nonstandard. The browser may prompt for permission to contact loopback.
+
+```sh
+dart pub get --enforce-lockfile
+dart run bin/rotation_host.dart /private/rotation.json desktop
+dart run bin/rotation_host.dart /private/rotation.json https://workspace.example.org
+```
+
+The host binds a random IPv4 loopback port and displays a private pairing code once on standard output. Enter it in **Pair rotation host**. Protect terminal output and clipboard history. Never include a code in a URL, log, issue or screenshot. The code contains a temporary 256-bit key. Anyone with that key and local connectivity could exercise the adapter operations for this policy, including credential preparation and retirement. Run only on a trusted machine. The host checks a fixed browser origin or accepts requests without an Origin header in desktop mode. Browser code must be trusted with the owner’s session. The pairing code is independent of Keycloak and the host has no owner vault. The owner client and server enforce the workflow. The adapter host is a trusted extension of the owner client and does not independently verify approvals.
+
+Requests and replies use AES-256-GCM through the Dart cryptography library. The authenticated context includes port, message sequence and direction. A reply is bound to the request nonce. An invalid sequence is refused. The local process selects commands and public files from its reviewed policy. The client receives pinned target metadata and the provider values needed to verify and encrypt the edit. Those values exist in local process memory. Quarkus receives signed encrypted packets and the existing public routing metadata. The browser never supplies executable paths. Use the same policy including key order and paths for recovery.
+
+After a lost connection, start a new host, pair again and check the same binding before proceeding. Disconnecting or signing out clears the app session. Stop the local process with Ctrl+C to terminate adapter access immediately. The host shuts down after 15 minutes even if the workflow is waiting for approvals. An operation already accepted by an external system may still complete.
 
 ## Handle outstanding work
 

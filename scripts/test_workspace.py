@@ -1,4 +1,8 @@
 """Run workspace tests with the native and WebAssembly Rust libraries."""
+from pathlib import Path
+import json
+import re
+import tempfile
 import os
 import subprocess as sp
 import sys
@@ -12,6 +16,25 @@ class Assets(Broker):
     """Serve the bundled fonts since the web test shell ignores asset messages."""
 
     def do_GET(self):
+        if self.path == f"{PREFIX}pair":
+            origin = self.headers.get("Origin", "")
+            if not re.fullmatch(r"http://(?:127[.]0[.]0[.]1|localhost):[0-9]+", origin):
+                return self.reply(403)
+            if self.server.host_process is not None:
+                return self.reply(409)
+            # This disposable host contains no credentials or executable adapter.
+            policy = self.server.policy
+            example = "00000000-0000-4000-8000-000000000007"
+            target = dict(id=example, set=example, subject=example, client="runner",
+                          public_key="/missing", pin="A"*43+"=", instances=[example])
+            item = dict(binding=example, set=example, entry="a"*32,
+                        provider=["/unused"], targets=[target])
+            policy.write_text(json.dumps(dict(project=example, environment=example,
+                                             secrets=[item], max_age_seconds=60)))
+            host = sp.Popen(["dart", "run", "bin/rotation_host.dart", policy, origin],
+                            cwd=ROOT / "apps/cli", stdout=sp.PIPE)
+            self.server.host_process = host
+            return self.reply(200, host.stdout.readline().strip(), "text/plain")
         for font in ("Inter", "PlexMono"):
             if self.path == f"{PREFIX}{font}.ttf":
                 path = APP / f"assets/fonts/{font}.ttf"
@@ -30,7 +53,9 @@ def main():
     test = ["flutter", "test", "--no-pub", "-r", "expanded"]
     sp.run([*test, "test/workspace_test.dart", "test/lab_test.dart", "test/connected_test.dart"],
            cwd=APP, env=env, check=True)
-    with ThreadingHTTPServer(("127.0.0.1", 0), Assets) as server:
+    with tempfile.TemporaryDirectory() as tmp, ThreadingHTTPServer(("127.0.0.1", 0), Assets) as server:
+        server.host_process = None
+        server.policy = Path(tmp) / "policy.json"
         threading.Thread(target=server.serve_forever, daemon=True).start()
         url = f"http://127.0.0.1:{server.server_port}{PREFIX}envarin_bridge.js"
         try:
@@ -38,6 +63,9 @@ def main():
                     "test/workspace_test.dart", "test/connected_test.dart"], cwd=APP, check=True, timeout=150)
         finally:
             server.shutdown()
+            if server.host_process is not None:
+                server.host_process.terminate()
+                server.host_process.wait()
 
 
 if __name__ == "__main__":

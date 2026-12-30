@@ -12,9 +12,10 @@ class WorkloadProfile {
 }
 
 class IssuedRelease {
-  final String id, receipt, bundle;
+  final String id, receipt, bundle, readiness;
   IssuedRelease._(this.id, this.receipt, Json packet)
-    : bundle = jsonEncode(packet);
+    : readiness = packet['context'][11],
+      bundle = jsonEncode(packet);
 }
 
 /// The service can withhold observations. Never treat missing evidence, an
@@ -69,16 +70,27 @@ extension DeploymentWorkspace on ConnectedWorkspace {
     String environment,
     String name,
     String target,
-    Json principal,
-  ) {
+    Json principal, {
+    bool remember = true,
+  }) {
     final sealed = _deployment('enroll', {
       ..._scope(doc, environment),
       'profile': {'name': name.trim(), 'target': id(target), ...principal},
     });
-    return openWorkload(doc, environment, jsonEncode(sealed['packet']));
+    return openWorkload(
+      doc,
+      environment,
+      jsonEncode(sealed['packet']),
+      remember: remember,
+    );
   }
 
-  WorkloadProfile openWorkload(Json doc, String environment, String file) {
+  WorkloadProfile openWorkload(
+    Json doc,
+    String environment,
+    String file, {
+    bool remember = true,
+  }) {
     if (utf8.encode(file).length > 32768) throw const Failure(468);
     final scope = _scope(doc, environment);
     try {
@@ -93,8 +105,9 @@ extension DeploymentWorkspace on ConnectedWorkspace {
         jsonEncode(profile['key']),
       );
       final restored = WorkloadProfile._(profile, file);
-      (_workloads[(id(doc['set']), environment)] ??= {})[restored.target] =
-          restored;
+      if (remember)
+        (_workloads[(id(doc['set']), environment)] ??= {})[restored.target] =
+            restored;
       return restored;
     } catch (_) {
       throw const Failure(468);

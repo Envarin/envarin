@@ -580,6 +580,7 @@ Future<void> exerciseAgent(
   await owner.configureChanges(env, 'immediate');
   await exerciseReferences(owner, recipient, project, env, reviewer, code);
   await exerciseSchemas(owner, recipient, project, env, reviewer, code);
+  await exerciseDirect(owner, recipient, project, env, reviewer, code);
   final first = await current();
   final added = await owner.enrollAgent(
     first,
@@ -1348,4 +1349,132 @@ Future<void> exerciseRotations(
   await owner.removeAgent(active, binding, 'End rotation lab');
   await denied(owner.requestRotation(working, 'emergency'), 403);
   stdout.writeln('ROTATED');
+}
+
+Future<void> exerciseDirect(
+  ConnectedWorkspace owner,
+  ConnectedWorkspace recipient,
+  String project,
+  String env,
+  Json reviewer,
+  String code,
+) async {
+  final set = await owner.createSet(project, 'Credential source');
+  final linked = await owner.createSet(project, 'Linked service');
+  Future<Json> current() => owner.head(project, set);
+  stdout.writeln('DIRECT');
+  final initial = jsonDecode(stdin.readLineSync()!);
+  await owner.edit(await current(), {
+    'action': 'add',
+    'kind': 'secret',
+    'name': 'DIRECT_FIXTURE',
+    'environment': env,
+    'value': initial['value'],
+  }, '');
+  final entry = owner.view(await current(), env)['entries'].single['id'];
+  final graph = owner.referenceGraph(
+    await owner.head(project, linked),
+    await owner.peers(linked),
+    env,
+  );
+  final plan = await owner.prepareReference(graph, {
+    'action': 'link',
+    'source': set,
+    'mode': 'live',
+    'selection': {'type': 'entry', 'entry': entry, 'kind': 'secret'},
+  });
+  await owner.submitPrepared(plan, 'Link consumer');
+  await owner.configureChanges(env, 'approval', approvals: 1, set: linked);
+  final binding = initial['binding'];
+  stdout.writeln(
+    jsonEncode({
+      'project': project,
+      'environment': env,
+      'set': set,
+      'consumer': linked,
+      'entry': entry,
+    }),
+  );
+  Future<void> pair() async {
+    await owner.connectRotation(await current(), env, stdin.readLineSync()!);
+    check(
+      owner.directItems(await current(), env).single.item['binding'] == binding,
+    );
+  }
+
+  await pair();
+  Future<DirectSnapshot> step([DirectSnapshot? shown]) async =>
+      owner.runDirect(await current(), env, binding, advance: shown);
+  final ready = await step();
+  check(ready.status == 'current');
+  final pending = await step(ready);
+  check(
+    pending.status == 'awaiting-approval' &&
+        pending.approval!.pending &&
+        pending.action == null,
+  );
+  await denied(step(ready), 409);
+  final review = await recipient.inspectChange(
+    project,
+    (await recipient.reviews(reviewer)).single,
+    reviewer: reviewer,
+    code: code,
+  );
+  check(review.change == pending.approval!.change);
+  await recipient.decideChange(review, 'approve', reviewer: reviewer);
+  final approved = await step();
+  check(approved.approval!.canPublish);
+  final deploying = await step(approved);
+  check(
+    deploying.status == 'awaiting-adoption' &&
+        deploying.result['releases'].length == 2,
+  );
+  final value = await owner.reveal(await current(), env, entry);
+  check(
+    value != initial['value'] && !jsonEncode(deploying.result).contains(value),
+  );
+  stdout.writeln(jsonEncode(deploying.result['releases']));
+  check(stdin.readLineSync() == 'MIXED');
+  final mismatch = await step();
+  check(
+    mismatch.status == 'awaiting-adoption' &&
+        mismatch.observations.values.any((r) => r.values.contains('mismatch')),
+  );
+  stdout.writeln('RECHECK');
+  check(stdin.readLineSync() == 'MATCHED');
+  final gate = await step(mismatch);
+  check(gate.retirement);
+  stdout.writeln('INVALIDATE');
+  check(stdin.readLineSync() == 'CHANGED');
+  final stopped = await step(gate);
+  check(stopped.status == 'awaiting-adoption' && !stopped.retirement);
+  stdout.writeln('REPAIR');
+  check(stdin.readLineSync() == 'RESTORED');
+  final again = await step(stopped);
+  check(again.retirement);
+  final unknown = await step(again);
+  check(
+    unknown.status == 'revocation-unconfirmed' && unknown.phase == 'retiring',
+  );
+  owner.disconnectRotation();
+  stdout.writeln('RECONNECT');
+  await pair();
+  final observed = await step();
+  check(observed.status == 'revocation-observed');
+  final verified = await step(observed);
+  check(
+    verified.status == 'verified' &&
+        verified.result['verification']['previous_status'] == 'revoked' &&
+        verified.result['verification']['status'] == 'active',
+  );
+  final reloaded = await step();
+  check(
+    reloaded.phase == 'verified' &&
+        reloaded.result['releases'].length == 2 &&
+        reloaded.result['checkedAtRetirement'] == true &&
+        reloaded.result['schedule']['status'] == 'current',
+  );
+  check(owner.directItems(await current(), env).single.snapshot == reloaded);
+  owner.disconnectRotation();
+  stdout.writeln('DIRECT_OK');
 }

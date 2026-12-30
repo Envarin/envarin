@@ -135,15 +135,27 @@ Use the connected desktop or web app with the project owner's relationship and d
 
 ### Monitor and manage secret rotation
 
-Use matching web or desktop, server and Agent builds with schema V21. On the owner device open **Secret rotation** and choose a set and environment. The page refreshes every 30 seconds.
+Use matching web or desktop, server and Agent builds with schema V21. On the owner device open **Secret rotation** and choose a set and environment. Agent reports refresh every 30 seconds. Stored credentials require an explicit status check.
+
+#### Secrets stored in Envarin
+
+Use this workflow for an explicit secret value in the chosen environment. The provider must already manage that credential and support two active generations. Use synthetic data for this proof of concept.
+
+1. Prepare the [owner policy and trusted adapter commands](../../protocol/secret-rotation.md#policy-and-scheduling). Expand **Policy setup and entry IDs** to find the project, set, environment and local secret IDs. Include the source set and every live consumer, with a pinned workload and the full instance inventory for each target.
+2. Select **Pair rotation host**. Start the [local adapter host](../../protocol/secret-rotation.md#pair-the-flutter-owner-device) on the same computer, using the command in the dialog. Enter its private code. Only pair with a trusted Flutter build and a policy you reviewed. The host can access every credential listed in the policy.
+3. Choose **Inspect credential** to check the provider value against the encrypted revision. Review the timing and deployment targets. **Start rotation** can begin before the renewal window. Confirm the scope to prepare a replacement and submit a coordinated edit. The previous credential remains active.
+4. If approvals are required, reviewers vote in **Review inbox**. Use **Open changes** to see the signed change. Return to the source set and choose **Refresh status** to get the latest counts. **Publish and deploy** rechecks eligibility and publishes the approved revisions. Resolve a rejection with the operator before resuming.
+5. Check every affected deployment. Each rollout hook receives only the release coordinates. For manual delivery, expand **Binding and release receipts**. Run the signed environment check on every instance. **Refresh status** reads available evidence. **Check deployments** resumes incomplete deliveries and checks readiness.
+6. Only after all instances match, select **Retire previous**. Confirming repeats the checks and requests retirement. **Verify revocation** checks an uncertain outcome. A verified result requires the previous credential revoked and the replacement active. A failed or interrupted session can resume with the same owner device, policy and binding. Inspect the journal before retrying.
+7. Select **Disconnect host** and stop the process on the customer computer. A pairing expires after 15 minutes. Start a fresh process for another session. Signing out clears pairing state in the app.
+
+#### Provider-managed handles
 
 1. For a provider-managed credential, follow the [rotation setup](../../protocol/agent-rotation.md#authorize-a-single-entry) in a dedicated set. Save the environment-specific handle as a secret. Expand **Policy setup and entry IDs** to locate the IDs for the operator manifest. Select **Enroll Agent**, check the policy timing and complete publication. **Operator setup** shows the assignment details.
 2. Run the customer Agent in `watch` mode. By default it reports status and follows the approved policy on its own. Set `ENVARIN_ROTATION_CONTROL=1` on that process to accept signed owner requests. Credentials and adapter tokens stay on the customer side.
 3. Compare the renewal window, effective expiry, last provider inspection and assignment expiry in UTC. A recent signed report can describe an older provider observation. Check the phase and failures separately. **Check provider** requests a fresh comparison against the journal and deployments.
 4. **Schedule early rotation** sets a single earlier UTC start. **Cancel early rotation** removes only that start. **Rotate now** starts or accelerates a cycle. Both early and emergency starts require the approved emergency flag. Deployment adoption and retirement checks still apply.
 5. For a failed cycle, check the provider first. **Recover cycle** requests immediate recovery of the same candidate. Confirm the scope, sign and compare the returned request ID with the signed Agent response. If the request times out, refresh and check the journal before retrying. Resolve a provider conflict with the operator and check again.
-
-Use the [owner coordinator](../../protocol/secret-rotation.md) for credentials stored as values inside configuration revisions. Its approval and publication flow is separate.
 
 ### Recertify environment access
 

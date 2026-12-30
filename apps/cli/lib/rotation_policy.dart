@@ -2,63 +2,10 @@ import 'dart:async';
 import 'package:envarin_crypto/rotation_manifest.dart';
 import 'dart:convert';
 import 'dart:io';
-import 'dart:math';
-import 'package:crypto/crypto.dart';
+import 'package:envarin_crypto/owner_rotation.dart';
+export 'package:envarin_crypto/owner_rotation.dart';
 import 'package:envarin_crypto/envarin_crypto.dart' show Json;
 import 'package:envarin_crypto/scenario.dart' show Rejected;
-
-void requireRotation(bool condition) {
-  if (!condition) throw const Rejected();
-}
-
-bool rotationId(Object? value) =>
-    value is String &&
-    RegExp(r'^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$').hasMatch(value);
-
-const _timing = {'max_age_seconds', 'renew_before_seconds', 'grace_seconds'};
-
-class RotationSchedule {
-  final int age, lead, grace;
-  RotationSchedule(Json data, [RotationSchedule? parent])
-    : age = data['max_age_seconds'] ?? parent?.age,
-      lead = data['renew_before_seconds'] ?? parent?.lead ?? 0,
-      grace = data['grace_seconds'] ?? parent?.grace ?? 0 {
-    requireRotation(
-      age > 0 &&
-          age <= 315360000 &&
-          lead >= 0 &&
-          lead < age &&
-          grace >= 0 &&
-          grace <= 315360000,
-    );
-    if (parent != null) {
-      requireRotation(
-        age <= parent.age && lead >= parent.lead && grace <= parent.grace,
-      );
-    }
-  }
-
-  Json timing(int now, int activated, int? expires) {
-    requireRotation(
-      activated > 0 &&
-          activated <= now + 5 &&
-          (expires == null || expires > activated),
-    );
-    final deadline = min(activated + age, expires ?? activated + age);
-    return {
-      'due': deadline - lead,
-      'expires': deadline,
-      'escalate': deadline + grace,
-      'status': now >= deadline + grace
-          ? 'overdue'
-          : now >= deadline
-          ? 'expired'
-          : now >= deadline - lead
-          ? 'due'
-          : 'current',
-    };
-  }
-}
 
 class RotationPolicy {
   final String project, environment;
@@ -71,7 +18,7 @@ class RotationPolicy {
       secrets = (doc['secrets'] as List).cast<Json>() {
     requireRotation(
       doc.keys.every(
-            {..._timing, 'project', 'environment', 'secrets'}.contains,
+            {...rotationTiming, 'project', 'environment', 'secrets'}.contains,
           ) &&
           rotationId(project) &&
           rotationId(environment) &&
@@ -83,7 +30,7 @@ class RotationPolicy {
       requireRotation(
         item.keys.every(
               {
-                ..._timing,
+                ...rotationTiming,
                 'binding',
                 'set',
                 'entry',
@@ -149,9 +96,6 @@ List<String> _command(dynamic spec) {
   return command;
 }
 
-String rotationDigest(Object value) =>
-    base64.encode(sha256.convert(utf8.encode(jsonEncode(value))).bytes);
-
 // Commands come only from the customer's local policy. No shell, inherited
 // environment, provider output in logs, or automatic fallback on failure.
 Future<Json> rotationAdapter(dynamic spec, Json request) async {
@@ -191,48 +135,6 @@ Future<Json> rotationAdapter(dynamic spec, Json request) async {
     throw const Rejected();
   }
 }
-
-// Never turn absence, an exit-code report or an older successful observation
-// into an adoption decision. Reports arrive in server receipt order.
-List<List<String>>? adoption(
-  Json evidence,
-  Json target,
-  String env,
-  Json head,
-) {
-  requireRotation(
-    evidence['environment'] == env &&
-        evidence['target'] == target['id'] &&
-        evidence['pin'] == target['pin'] &&
-        evidence['client'] == target['client'] &&
-        evidence['subject'] == target['subject'] &&
-        evidence['revision'] == head['revision'].toString() &&
-        evidence['digest'] == head['digest'],
-  );
-  if (evidence['current'] != true) return null;
-  final instances = (target['instances'] as List).cast<String>();
-  final latest = <String, Json>{};
-  for (final row in (evidence['observations'] as List).cast<Json>()) {
-    if (row['mode'] != 'environment') continue;
-    if (!instances.contains(row['instance'])) return null;
-    latest.putIfAbsent(row['instance'], () => row);
-  }
-  if (!instances.every(
-    (i) =>
-        latest[i]?['status'] == 'match' && rotationId(latest[i]?['challenge']),
-  ))
-    return null;
-  return [
-    for (final id in instances) [id, latest[id]!['challenge'] as String],
-  ];
-}
-
-bool revocationVerified(Json report, String old, String replacement) =>
-    old != replacement &&
-    report['previous'] == old &&
-    report['version'] == replacement &&
-    report['previous_status'] == 'revoked' &&
-    report['status'] == 'active';
 
 /// Only this digest and two opaque IDs enter the signed, encrypted job.
 /// Executables always come from the operator's own copy.

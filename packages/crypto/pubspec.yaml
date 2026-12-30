@@ -4,4 +4,6 @@ publish_to: none
 environment:
   sdk: ^3.10.0
 dependencies:
+  crypto: ^3.0.6
+  cryptography: ^2.7.0
   ffi: ^2.2.0

@@ -6,6 +6,8 @@ extension _Rotations on _ConnectedState {
       (e) => e['kind'] == 'secret',
     );
     return [
+      ...directPanel(entries.toList()),
+      const SizedBox(height: 20),
       if (agents.isEmpty) ...[
         panel(
           Padding(
@@ -48,7 +50,7 @@ extension _Rotations on _ConnectedState {
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
                   const Text(
-                    'Only explicit provider handles in this environment qualify. The Agent runs the approved schedule locally. Remote requests require ENVARIN_ROTATION_CONTROL=1 on the Agent. For secrets stored as values, use the owner CLI coordinator.',
+                    'Use these local IDs in your owner policy for stored values. Agent rotation requires a provider handle and a separate operator policy. Enable ENVARIN_ROTATION_CONTROL=1 on the Agent for remote requests.',
                     style: small,
                   ),
                   _reviewFacts({

@@ -50,7 +50,7 @@ extension _Agents on _ConnectedState {
             ], (v) => run(() => loadConfig(environment: v))),
           if (agentsChecked != null)
             Text(
-              'Checked ${_clock(agentsChecked!)}  ·  Refreshes every 30 s',
+              'Agents checked ${_clock(agentsChecked!)}  ·  Refreshes every 30 s',
               style: small,
             ),
         ],
