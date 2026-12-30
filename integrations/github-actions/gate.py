@@ -25,10 +25,12 @@ def document(path):
     return json.loads(file.read_bytes())
 
 
-def execute(args, device, data="", *, protection=None, attestation=None):
+def execute(args, device, data="", *, protection=None, profile_digest=None, attestation=None):
     child = {"ENVARIN_POC_DEVICE":str(device)}
     if protection is not None:
         child["ENVARIN_DEVICE_PROFILE"] = protection
+    if profile_digest is not None:
+        child["ENVARIN_DEVICE_PROFILE_SHA256"] = profile_digest
     if attestation is not None:
         child.update(attestation)
     result = subprocess.run(args, input=data.encode(), capture_output=True, timeout=90,
@@ -68,6 +70,9 @@ def gate(env):
             if "verifier" in policy:
                 require(Path(policy["verifier"]).is_absolute())
                 options["attestation"]["ENVARIN_VERIFIER_HELPER"] = policy["verifier"]
+        if "device_profile_sha256" in profile:
+            require("device_profile" in profile and re.fullmatch("[a-f0-9]{64}", profile["device_profile_sha256"]))
+            options["profile_digest"] = profile["device_profile_sha256"]
         if "device_profile" in profile:
             require(mode == "submit-oidc" and "ENVARIN_DEVICE_PASSWORD" not in env
                     and Path(profile["device_profile"]).is_absolute())

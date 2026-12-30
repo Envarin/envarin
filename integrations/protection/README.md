@@ -102,6 +102,20 @@ Both helpers read the JWT anew on each operation, use fixed HTTPS service endpoi
 
 [Remote attestation](../../protocol/workload-trust.md) is a separate control. You can combine a protected device with a TPM attestation key. If the same measurements guard local unsealing, a changed host may fail locally before it can present signed evidence for suspension.
 
+## Provision from Flutter
+
+In the [connected owner workspace](../../apps/flutter/README.md#protect-a-device-and-automate-startup), export the profile and startup script from **Device protection**. The editor targets POSIX hosts. It accepts absolute paths without spaces, traversal or shell syntax. Use a distinct persistent directory for each device. The parent must exist with private permissions and the leaf must be absent on first use. Check the interpreter, helper, provider library, mounts, identity and provider policy before installing these files. Never launch an operator file supplied by an untrusted party.
+
+For a device labeled `worker`, install `worker.json` read-only under `/etc/envarin/devices/`. Install `provision-worker.sh` beside trusted matching builds of `envarin-cli` and `envarin-device`. Run the following in a trusted startup job. Keep its output private for independent pin verification.
+
+```sh
+/bin/sh /opt/envarin/bin/provision-worker.sh
+```
+
+The generated script sets `ENVARIN_DEVICE_PROFILE_SHA256` to the lowercase SHA-256 of the exported bytes. The CLI checks this pin before invoking any provider code. Reformatting the JSON invalidates it. The script uses the default profile location unless the operator sets `ENVARIN_DEVICE_PROFILE`. Require a zero exit status. Never delete or recreate a failed device automatically. Provider keys, TPM parents, IAM permissions and storage must already exist.
+
+The startup process does not set variables in its parent. At runtime supply the same `ENVARIN_DEVICE_PROFILE` and `ENVARIN_DEVICE_PROFILE_SHA256` independently through the service manager, protected runner profile or generated Kubernetes fragment. Older unpinned profiles remain supported. Use an operator-controlled pin and protect the bootstrap script and executables independently. A profile digest neither authenticates the installed binaries nor attests to the provider. A device public pin must still be verified before enrollment. For provider rotation keep the old file and directory until replacement grants are active.
+
 ## Provision, approve and run
 
 Prepare the parent of the device directory with private permissions. Invoke this command as a bootstrap or init job with persistent storage. The leaf directory must initially be absent.

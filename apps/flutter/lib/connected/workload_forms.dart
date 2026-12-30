@@ -197,9 +197,11 @@ class RunnerEditor extends StatelessWidget {
   final String audience, api, env, owner;
   final Json doc;
   final FederatedClient row;
+  final DevicePlan? device;
   const RunnerEditor({
     super.key,
     required this.row,
+    this.device,
     required this.audience,
     required this.api,
     required this.env,
@@ -210,32 +212,39 @@ class RunnerEditor extends StatelessWidget {
   Widget build(BuildContext context) => _SetupFields<Map<String, String>>(
     title: 'Prepare CI runner',
     submit: 'Preview files',
-    note:
-        '${row.client}  ·  Revision ${doc["revision"]}\nVerify the owner pin independently. Use a protected device profile or supply the CI device password through the runner secret store.',
+    note: device != null
+        ? '${row.client}  ·  ${protectionProviders[device!.kind]}\nVerify the owner pin and install ${device!.path} on this runner. The device is unlocked through its provider.'
+        : '${row.client}  ·  Revision ${doc["revision"]}\nVerify the owner pin independently. Use a protected device profile or supply the CI device password through the runner secret store.',
     invalid:
         'Use a trusted HTTPS API origin, absolute paths, a device label and the full lowercase commit SHA of the reviewed action.',
     fields: {
-      'api': ('Envarin API origin', api.startsWith('https://') ? api : ''),
-      'directory': ('CI device directory', '/srv/envarin/ci'),
-      'label': ('CI device label', 'runner'),
-      'device': ('Protected device profile path (optional)', ''),
+      if (device == null) ...{
+        'api': ('Envarin API origin', api.startsWith('https://') ? api : ''),
+        'directory': ('CI device directory', '/srv/envarin/ci'),
+        'label': ('CI device label', 'runner'),
+        'device': ('Protected device profile path (optional)', ''),
+      },
       'commit': ('Action commit SHA', ''),
     },
     optional: const {'device'},
     buildResult: (v) {
-      final secure = v['device']!.isNotEmpty;
+      device?.verifyMapping(row, audience);
+      final secure = device != null || v['device']!.isNotEmpty;
       final data = row.runner(
         audience: audience,
-        api: v['api']!,
+        api: device?.data['api'] ?? v['api']!,
         set: doc['set'],
         environment: env,
         owner: owner,
-        directory: v['directory']!,
-        label: v['label']!,
-        deviceProfile: secure ? v['device'] : null,
+        directory: device?.directory ?? v['directory']!,
+        label: device?.label ?? v['label']!,
+        deviceProfile: device?.path ?? (secure ? v['device'] : null),
       );
       return {
-        'ci-profile.json': prettyIdentity(data),
+        'ci-profile.json': prettyIdentity({
+          ...data,
+          if (device != null) 'device_profile_sha256': device!.digest,
+        }),
         'submit-oidc.yml': row.actionStep(
           v['commit']!,
           doc['revision'],

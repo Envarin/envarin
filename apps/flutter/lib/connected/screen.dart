@@ -35,6 +35,8 @@ part 'schemas.dart';
 part 'deployments.dart';
 part 'workload_identities.dart';
 part 'workload_forms.dart';
+part 'device_forms.dart';
+part 'device_protection.dart';
 part 'deployment_forms.dart';
 part 'schema_editor.dart';
 part 'readiness.dart';
@@ -269,6 +271,8 @@ class _ConnectedState extends State<ConnectedScreen>
           'The assignment, journal or pending request has changed. Refresh before deciding again.',
         478 =>
           'Invalid workload profile or federation plan. Check the trusted issuer, audience, paths and exact client subjects.',
+        480 =>
+          'Check the device profile, trusted URLs, provider settings and independent device directories.',
         479 =>
           'Cannot bind this lease. Check the local secret declaration, static credentials and current revision.',
         476 =>

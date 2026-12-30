@@ -4,6 +4,7 @@ const _identityTabs = {
   'vault': 'Vault leases',
   'kubernetes': 'Kubernetes',
   'github': 'GitHub Actions',
+  'devices': 'Device protection',
 };
 
 extension _WorkloadIdentities on _ConnectedState {
@@ -53,6 +54,7 @@ extension _WorkloadIdentities on _ConnectedState {
                 switch (entry.key) {
                   'vault' => LucideIcons.database,
                   'github' => LucideIcons.gitBranch,
+                  'devices' => LucideIcons.shieldCheck,
                   _ => LucideIcons.box,
                 },
                 entry.value,
@@ -90,7 +92,9 @@ extension _WorkloadIdentities on _ConnectedState {
               withdraw: () => run(() => withdraw(row)),
             ),
           ],
-        ] else
+        ] else if (workloadTab == 'devices')
+          devicePanel()
+        else
           ...federationPanel(),
       ],
     ];
@@ -171,6 +175,13 @@ extension _WorkloadIdentities on _ConnectedState {
         spacing: 8,
         runSpacing: 8,
         children: [
+          action(
+            LucideIcons.shieldCheck,
+            'Device protection',
+            () => run(() async {
+              workloadTab = 'devices';
+            }),
+          ),
           if (!github)
             action(
               LucideIcons.folderOpen,
@@ -248,15 +259,17 @@ extension _WorkloadIdentities on _ConnectedState {
               ? null
               : FederationPlan(plan.audience, remaining);
       case 'pod':
+        final device = setup.devices[row!.client];
         final lease = setup.lease;
         final status = schema!['lease'] as Json;
         final eligible =
+            (device == null || device.purpose == 'workload') &&
             lease != null &&
             lease.data['token_file'] == '/run/envarin/identity/vault.jwt' &&
             status['present'] == true &&
             leaseReady(status) &&
             status['binding'] == lease.binding &&
-            ws.workloads(doc!['set'], env).any((w) => w.client == row!.client);
+            ws.workloads(doc!['set'], env).any((w) => w.client == row.client);
         var includeVault = false;
         if (eligible) {
           final choice = await showDialog<bool>(
@@ -265,7 +278,7 @@ extension _WorkloadIdentities on _ConnectedState {
               scrollable: true,
               title: const Text('Token projections'),
               content: Text(
-                '${row!.subject}\n\nOnly include a second projection if the Vault login role ${lease.data["auth_role"]} is restricted to this namespace and service account.',
+                '${row.subject}\n\nOnly include a second projection if the Vault login role ${lease.data["auth_role"]} is restricted to this namespace and service account.',
               ),
               actions: [
                 TextButton(
@@ -286,22 +299,72 @@ extension _WorkloadIdentities on _ConnectedState {
           if (choice == null || !mounted || session != account) return;
           includeVault = choice;
         }
-        final spec = row!.projection(plan!.audience, vault: includeVault);
+        String? cloudAudience;
+        if (device != null) {
+          device.verifyMapping(row, plan!.audience);
+          if (device.cloud &&
+              device.provider['token_file'] ==
+                  '/run/envarin/identity/provider.jwt') {
+            final audience = await showDialog<String>(
+              context: context,
+              builder: (_) => _SetupFields<String>(
+                title: 'Provider projection',
+                submit: 'Review pod',
+                note:
+                    'Confirm the exact audience trusted by ${protectionProviders[device.kind]} for ${row.subject}. Leave blank to mount the provider token separately.',
+                invalid:
+                    'Use a dedicated audience, separate from Keycloak and Vault.',
+                fields: const {
+                  'audience': ('Provider audience (optional)', ''),
+                },
+                optional: const {'audience'},
+                buildResult: (v) {
+                  if (v['audience']!.isNotEmpty)
+                    row.projection(
+                      plan.audience,
+                      device: device,
+                      vault: includeVault,
+                      cloudAudience: v['audience'],
+                    );
+                  return v['audience']!;
+                },
+              ),
+            );
+            if (audience == null || !mounted || session != account) return;
+            if (audience.isNotEmpty) cloudAudience = audience;
+          }
+        }
+        final spec = row.projection(
+          plan!.audience,
+          device: device,
+          vault: includeVault,
+          cloudAudience: cloudAudience,
+        );
         await showDialog<void>(
           context: context,
           builder: (_) => OperatorFiles(
             title: 'Pod template fragment',
-            note: includeVault
-                ? 'Separate Keycloak and Vault projections. Verify the Vault role is bound to this service account.'
-                : 'Keycloak projection only. Vault requires an enrolled workload profile for this client and a matching bound lease profile using /run/envarin/identity/vault.jwt.',
+            note: [
+              if (device != null)
+                'Mount ${device.path} read-only and the persistent device directory. Run the provisioning script before the workload starts.',
+              if (device?.cloud == true && cloudAudience == null)
+                'Mount the separate provider assertion at ${device!.provider["token_file"]}.',
+              if (includeVault)
+                'Verify the Vault role is restricted to this service account.'
+              else
+                'Vault projection omitted. To include it, first open the enrolled workload profile and matching bound lease profile using /run/envarin/identity/vault.jwt.',
+            ].join(' '),
             files: {'pod-identity.json': prettyIdentity(spec)},
           ),
         );
       case 'runner':
+        final device = setup.devices[row!.client];
+        device?.verifyMapping(row, plan!.audience);
         final files = await showDialog<Map<String, String>>(
           context: context,
           builder: (_) => RunnerEditor(
-            row: row!,
+            row: row,
+            device: device,
             audience: plan!.audience,
             api: widget.settings.api.toString(),
             doc: doc!,

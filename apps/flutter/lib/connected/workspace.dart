@@ -23,6 +23,7 @@ part 'reference_workspace.dart';
 part 'schema_workspace.dart';
 part 'deployment_workspace.dart';
 part 'workload_workspace.dart';
+part 'device_plan.dart';
 
 String _identifier() {
   final random = Random.secure();

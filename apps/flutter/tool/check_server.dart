@@ -13,6 +13,17 @@ void check(bool valid) {
 }
 
 Future<void> main(List<String> args) async {
+  if (args.first == '--device-plan') {
+    final settings = Settings(args[1], args[2], args[3]);
+    final config = parseOperatorFile(stdin.readLineSync()!);
+    final device = DevicePlan.create(config, settings);
+    final reopened = DevicePlan.parse(utf8.encode(device.file), settings);
+    check(reopened.digest == device.digest && reopened.pinFile);
+    stdout.writeln(
+      jsonEncode({'files': reopened.files, 'digest': reopened.digest}),
+    );
+    return;
+  }
   if (args.first == '--federation-plan') {
     final plan = FederationPlan('https://id.example.invalid/realms/envarin', [
       FederatedClient(

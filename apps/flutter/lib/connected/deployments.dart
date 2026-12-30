@@ -183,10 +183,10 @@ extension _Deployments on _ConnectedState {
     ];
   }
 
-  Future<void> enroll() async {
+  Future<void> enroll({DevicePlan? device}) async {
     final result = await showDialog<Json>(
       context: context,
-      builder: (_) => WorkloadDialog(scope: releaseScope),
+      builder: (_) => WorkloadDialog(scope: releaseScope, device: device),
     );
     if (!mounted || session == null || result == null) return;
     final profile = ws.enrollWorkload(

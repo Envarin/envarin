@@ -74,6 +74,8 @@ The action requests a fresh GitHub.com token for each submission. It passes the 
 
 ### Use a protected CI signing device
 
+When a matching Schema CI device is open, Flutter includes `device_profile` and `device_profile_sha256` in the runner profile. Use a reviewed action commit and matching CLI that support both fields. The latter is the lowercase 64-character SHA-256 of the exact device profile. The action passes it to the CLI to check before helper startup. Keep the runner profile and CLI under administrator control, outside the checkout. The runner must independently supply access to its TPM, token or cloud provider. The GitHub job assertion is reserved for Keycloak.
+
 On a dedicated trusted runner, [provision a device](../protection/README.md) with purpose `ci` and the same directory, label, issuer, API and client as the runner profile. Have the owner verify its pin and issue the CI grant. Add `"device_profile": "/etc/envarin/ci-machine.json"` to the operator-managed runner profile. In the example above remove the `ENVARIN_DEVICE_PASSWORD` environment entry entirely and keep `mode: submit-oidc`. Do not pass an empty password variable. The only CLI stdin line is the job assertion. The GitHub request token stays in the Action process.
 
 Keep the runner, checkout permissions, profile paths and helper outside untrusted contributors' control. Choose a provider that the runner can use unattended. AWS KMS requires a separately mounted STS identity. The Action requests only the Keycloak assertion.

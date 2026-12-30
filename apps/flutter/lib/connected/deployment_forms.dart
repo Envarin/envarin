@@ -3,14 +3,20 @@ part of 'screen.dart';
 class WorkloadDialog extends StatefulWidget {
   final String scope;
   final Future<XFile?> Function()? pick;
-  const WorkloadDialog({super.key, required this.scope, this.pick});
+  final DevicePlan? device;
+  const WorkloadDialog({
+    super.key,
+    required this.scope,
+    this.pick,
+    this.device,
+  });
   @override
   State<WorkloadDialog> createState() => _WorkloadState();
 }
 
 class _WorkloadState extends State<WorkloadDialog> {
   final form = GlobalKey<FormState>();
-  final principal = _Principal();
+  late final principal = _Principal()..client = widget.device?.client ?? '';
   String name = '', target = newWorkloadTarget();
   bool loading = false;
   String? error;
@@ -26,7 +32,7 @@ class _WorkloadState extends State<WorkloadDialog> {
       if (file == null || !mounted) return;
       if (await file.length() > 8192) throw const FormatException();
       final raw = await file.readAsString();
-      final key = jsonDecode(raw) as Json;
+      final key = parseOperatorFile(raw);
       if (key.length != 2 ||
           key['signing'] is! Json ||
           key['encryption'] is! String)
@@ -111,7 +117,13 @@ class _WorkloadState extends State<WorkloadDialog> {
               'Use the same target ID to replace an existing deployment.',
               style: small,
             ),
-            field('Client ID', (v) => principal.client = v),
+            if (widget.device == null)
+              field('Client ID', (v) => principal.client = v)
+            else
+              Text(
+                'Client ID  ·  ${principal.client}\nVerify the device pin printed at startup, never the profile digest.',
+                style: label,
+              ),
             field(
               'Service account subject',
               (v) => principal.subject = v,

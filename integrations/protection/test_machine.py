@@ -1,4 +1,5 @@
 """End-to-end native vault provisioning. Requires built client and SoftHSM."""
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -28,6 +29,11 @@ class MachineTest(unittest.TestCase):
                 else:
                     self.assertFalse(result.stdout)
                 return result.stdout
+            digest = hashlib.sha256(path.read_bytes()).hexdigest()
+            env["ENVARIN_DEVICE_PROFILE_SHA256"] = "0"*64
+            run(False)
+            self.assertFalse(directory.exists())
+            env["ENVARIN_DEVICE_PROFILE_SHA256"] = digest
             pin = run()
             self.assertTrue(pin.strip())
             contact = (directory/"device.public").read_bytes()
@@ -40,6 +46,7 @@ class MachineTest(unittest.TestCase):
             for enabled in (False, True):
                 runtime = dict(os.environ)
                 runtime.pop("ENVARIN_DEVICE_PROFILE", None)
+                runtime.pop("ENVARIN_DEVICE_PROFILE_SHA256", None)
                 runtime.pop("ENVARIN_KUBERNETES_TOKEN_FILE", None)
                 if enabled:
                     runtime.update(env)
@@ -52,6 +59,10 @@ class MachineTest(unittest.TestCase):
             run(False)
             self.assertEqual(public.read_bytes(), b"other")
             public.write_bytes(contact)
+            # Older deployments rely on the provider binding alone. Keep
+            # testing that check independently of the startup pin.
+            env.pop("ENVARIN_DEVICE_PROFILE_SHA256")
+            self.assertEqual(run(), pin)
             original = path.read_text()
             path.write_text(original.replace("api.invalid", "other.invalid"))
             run(False)

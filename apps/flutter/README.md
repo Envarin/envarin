@@ -144,6 +144,18 @@ In the connected owner workspace, open **Workload identities** and choose a set 
 
 For leased releases use [the supervised launch procedure](../../protocol/workload-identity.md). Keep the release receipt independently. Open the signed release evidence to check the workload's last reported renewal and cleanup. An absent report leaves the outcome unknown. The owner UI never polls Vault or receives runtime tokens, lease IDs or database credentials.
 
+#### Protect a device and automate startup
+
+Open **Workload identities → Device protection** for the selected set and environment. Choose **Prepare device** or reopen the original operator JSON. Keep a separate client, label and private directory for each deployment, CI runner, Agent or witness. Drafts are cleared on lock. The editor supports TPM 2.0, PKCS#11, AWS KMS, Azure Key Vault and Google Cloud KMS. It validates local settings against the connected issuer and API. A mapping or local enrollment does not establish live hardware trust.
+
+1. Review the [provider prerequisites and startup procedure](../../integrations/protection/README.md#provision-from-flutter). Use **Provisioning files** to inspect and save the exact profile and pinned shell script. These files contain routing and executable paths. Protect them against modification. Only the trusted host runs the helper.
+2. Install both files through your deployment process. Require successful provisioning before starting the workload. On first startup the host creates a new device. Subsequent startups reopen it. The operator must stop and investigate any failure.
+3. For a deployment, use **Enroll public key** with `device.public`, the verified Keycloak service account UUID and the independently confirmed device pin. The profile SHA-256 identifies the operator file only. Save the encrypted workload profile under **Deployments**. Review and publish separately. Use the existing Agent, CI or audit workflow for other purposes.
+4. Open **Kubernetes** with the corresponding service account mapping. The pod fragment includes the profile path and digest. Supply the mounts, startup job and provider access. For cloud profiles using `/run/envarin/identity/provider.jwt`, confirm the provider's separate audience to include a third projection. Leaving the field blank means you manage that projection yourself. Never reuse the Keycloak or Vault token for a provider.
+5. For **GitHub Actions**, prepare a Schema CI device with the same client and issuer as the mapping. **Runner setup** uses the device directory, label, profile path and digest. Install the protected files on a dedicated runner. The generated job uses a GitHub OIDC assertion and omits the Envarin device password. Arrange separate provider authentication on the runner.
+
+Editing a draft changes the profile bytes. Preserve the original and provision replacements in new directories. Forgetting a draft has no effect on a running host or its grants.
+
 ### Monitor and manage secret rotation
 
 Use matching web or desktop, server and Agent builds with schema V21. On the owner device open **Secret rotation** and choose a set and environment. Agent reports refresh every 30 seconds. Stored credentials require an explicit status check.

@@ -13,6 +13,18 @@ String prettyIdentity(Object value) =>
 class IdentitySetup {
   LeaseProfile? lease;
   FederationPlan? plan;
+  final devices = <String, DevicePlan>{};
+  void remember(DevicePlan plan) {
+    for (final existing in devices.values) {
+      if (existing.client != plan.client &&
+          (existing.directory == plan.directory ||
+              existing.path == plan.path ||
+              existing.directory.startsWith('${plan.directory}/') ||
+              plan.directory.startsWith('${existing.directory}/')))
+        throw const Failure(480);
+    }
+    devices[plan.client] = plan;
+  }
 }
 
 extension IdentityWorkspace on ConnectedWorkspace {
@@ -125,9 +137,25 @@ class FederatedClient {
   };
 
   /// A merge fragment for the pod template, never a bearer token.
-  Json projection(String audience, {bool vault = false}) {
+  Json projection(
+    String audience, {
+    bool vault = false,
+    DevicePlan? device,
+    String? cloudAudience,
+  }) {
     _valid(kind == 'kubernetes' && _https(audience));
     const mount = '/run/envarin/identity';
+    device?.verifyMapping(this, audience);
+    _valid(!vault || device == null || device.purpose == 'workload');
+    if (cloudAudience != null) {
+      _valid(
+        device != null &&
+            device.cloud &&
+            device.provider['token_file'] == '$mount/provider.jwt' &&
+            !{audience, 'vault'}.contains(cloudAudience) &&
+            RegExp(r'^[a-zA-Z0-9.:/_-]{1,512}$').hasMatch(cloudAudience),
+      );
+    }
     return {
       'metadata': {'namespace': subject.split(':')[2]},
       'spec': {
@@ -141,6 +169,7 @@ class FederatedClient {
                 for (final pair in [
                   (audience, 'keycloak.jwt'),
                   if (vault) ('vault', 'vault.jwt'),
+                  if (cloudAudience != null) (cloudAudience, 'provider.jwt'),
                 ])
                   {
                     'serviceAccountToken': {
@@ -161,6 +190,13 @@ class FederatedClient {
                 'name': 'ENVARIN_KUBERNETES_TOKEN_FILE',
                 'value': '$mount/keycloak.jwt',
               },
+              if (device != null) ...[
+                {'name': 'ENVARIN_DEVICE_PROFILE', 'value': device.path},
+                {
+                  'name': 'ENVARIN_DEVICE_PROFILE_SHA256',
+                  'value': device.digest,
+                },
+              ],
             ],
             'volumeMounts': [
               {

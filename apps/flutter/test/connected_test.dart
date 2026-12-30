@@ -656,6 +656,298 @@ void main() {
     },
   );
 
+  final trustedHost = Settings(
+    plan.audience,
+    'https://api.example.invalid',
+    'https://web.example.invalid',
+  );
+  const tpm = {
+    'type': 'tpm2',
+    'parent': '0x81000001',
+    'pcrs': [0, 2, 7],
+  };
+  const hsm = {
+    'type': 'pkcs11',
+    'module': '/opt/vendor/libpkcs11.so',
+    'token': 'worker-hsm',
+    'key_id': '01',
+    'login': 'protected',
+  };
+  const aws = {
+    'type': 'aws-kms',
+    'key_arn':
+        'arn:aws:kms:eu-central-1:123456789012:key/12345678-0000-4000-8000-0123456789ab',
+    'role_arn': 'arn:aws:iam::123456789012:role/envarin-worker',
+    'token_file': '/run/envarin/identity/provider.jwt',
+  };
+  const azure = {
+    'type': 'azure-key-vault',
+    'tenant': '11111111-2222-4333-8444-555555555555',
+    'client': '11111111-2222-4333-8444-666666666666',
+    'key_id':
+        'https://example-worker.vault.azure.net/keys/device/0123456789abcdef0123456789abcdef',
+    'token_file': '/run/envarin/identity/provider.jwt',
+  };
+  const google = {
+    'type': 'google-kms',
+    'audience':
+        '//iam.googleapis.com/projects/123456789012/locations/global/workloadIdentityPools/jobs/providers/kubernetes',
+    'key_version':
+        'projects/example-worker/locations/europe-west3/keyRings/worker/cryptoKeys/device/cryptoKeyVersions/1',
+    'token_file': '/run/envarin/identity/provider.jwt',
+  };
+  DevicePlan machine(Json provider, {Json changes = const {}}) =>
+      DevicePlan.create({
+        'purpose': 'workload',
+        'client': cluster.client,
+        'label': 'worker',
+        'directory': '/var/lib/envarin/worker',
+        'python': '/opt/envarin/venv/bin/python',
+        'helper': '/opt/envarin/protection/protect.py',
+        'provider': provider,
+        ...changes,
+      }, trustedHost);
+  test(
+    'device plans preserve pinned profile bytes and isolate replacement directories',
+    () {
+      for (final cfg in [tpm, hsm, aws, azure, google]) {
+        final original = machine(cfg);
+        final raw = utf8.encode('${original.file} ');
+        final copy = DevicePlan.parse(raw, trustedHost);
+        expect(copy.digest, sha256.convert(raw).toString());
+        expect(copy.digest, isNot(original.digest));
+        expect(
+          copy.bootstrap,
+          contains('ENVARIN_DEVICE_PROFILE_SHA256=${copy.digest}'),
+        );
+        expect(copy.bootstrap, contains('</dev/null'));
+        expect(copy.bootstrap, isNot(contains('PASSWORD')));
+        expect(copy.files['worker.json'], utf8.decode(raw));
+        expect(copy.provider, cfg);
+        expect(
+          () => DevicePlan.parse(
+            raw,
+            Settings(
+              'https://other.invalid/realm',
+              'https://api.example.invalid',
+              'https://web.example.invalid',
+            ),
+          ),
+          throwsA(isA<Failure>()),
+        );
+      }
+      final drafts = IdentitySetup()..remember(machine(tpm));
+      expect(
+        () => drafts.remember(
+          machine(hsm, changes: {'client': 'other', 'label': 'ci'}),
+        ),
+        throwsA(isA<Failure>()),
+      );
+      expect(drafts.devices.length, 1);
+      expect(
+        () => DevicePlan.parse(
+          utf8.encode(
+            machine(tpm).file.replaceFirst('{', '{"label":"hidden",'),
+          ),
+          trustedHost,
+        ),
+        throwsA(isA<Failure>()),
+      );
+    },
+  );
+
+  test(
+    'rejects inline secrets, invalid key policies, shared projections and unsafe executable paths',
+    () {
+      for (final provider in <Json>[
+        {
+          ...tpm,
+          'pcrs': [7, 7],
+        },
+        {
+          ...tpm,
+          'pcrs': [24],
+        },
+        {
+          ...tpm,
+          'pcrs': [2, 1],
+        },
+        {...tpm, 'parent': '0x80000000'},
+        {...hsm, 'pin': 'hidden'},
+        {...hsm, 'login': 'pin_file'},
+        {...hsm, 'key_id': 'a'},
+        {...hsm, 'module': 'libpkcs11.so'},
+        {...aws, 'key_arn': 'alias/mykey'},
+        {...aws, 'token_file': '/run/envarin/identity/keycloak.jwt'},
+        {...google, 'token_file': '/run/envarin/identity/vault.jwt'},
+        {...google, 'key_version': 'projects/invalid'},
+        {...azure, 'key_id': 'https://other.invalid/keys/device'},
+        {...azure, 'secret': 'hidden'},
+      ]) {
+        expect(() => machine(provider), throwsA(isA<Failure>()));
+      }
+      for (final changes in <Json>[
+        {'purpose': 'user'},
+        {'label': 'a b'},
+        {'directory': "/var/worker'run"},
+        {'helper': '/var/lib/envarin/worker/helper'},
+        {'python': '/opt/../bin/python'},
+        {'password': 'hidden'},
+        {'helper': '/bin/python\nother'},
+      ]) {
+        expect(() => machine(tpm, changes: changes), throwsA(isA<Failure>()));
+      }
+    },
+  );
+
+  test(
+    'protected pod binds client, audience, pinned device and isolated token projections',
+    () {
+      final device = machine(aws);
+      final spec = cluster.projection(
+        plan.audience,
+        device: device,
+        vault: true,
+        cloudAudience: 'sts.amazonaws.com',
+      )['spec'];
+      final sources = spec['volumes'][0]['projected']['sources'] as List;
+      expect(sources.map((r) => r['serviceAccountToken']['path']), [
+        'keycloak.jwt',
+        'vault.jwt',
+        'provider.jwt',
+      ]);
+      expect(sources.map((r) => r['serviceAccountToken']['audience']), [
+        plan.audience,
+        'vault',
+        'sts.amazonaws.com',
+      ]);
+      final env = spec['containers'][0]['env'] as List;
+      expect(env.last['value'], device.digest);
+      expect(env[1]['value'], device.path);
+      expect(
+        () => cluster.projection(
+          plan.audience,
+          device: device,
+          cloudAudience: 'vault',
+        ),
+        throwsA(isA<Failure>()),
+      );
+      expect(
+        () => cluster.projection('https://other.invalid', device: device),
+        throwsA(isA<Failure>()),
+      );
+      expect(
+        () => device.verifyMapping(ciMapping, plan.audience),
+        throwsA(isA<Failure>()),
+      );
+      expect(
+        () => cluster.projection(
+          plan.audience,
+          device: machine(tpm, changes: {'purpose': 'agent'}),
+          vault: true,
+        ),
+        throwsA(isA<Failure>()),
+      );
+    },
+  );
+
+  testWidgets(
+    'device setup warns about provider PIN files and exposes no secret input',
+    (tester) async {
+      tester.view.physicalSize = const Size(360, 1200);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      final device = machine({
+        ...hsm,
+        'login': 'pin_file',
+        'pin_file': '/run/credentials/hsm-pin',
+      });
+      String? op;
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: theme(),
+          home: Scaffold(
+            body: SingleChildScrollView(
+              child: DevicePanel(
+                setup: IdentitySetup()
+                  ..plan = plan
+                  ..remember(device),
+                onAction: (v, d) => op = v,
+              ),
+            ),
+          ),
+        ),
+      );
+      expect(find.textContaining('PIN file required'), findsOneWidget);
+      expect(find.textContaining('mapping found locally'), findsOneWidget);
+      expect(find.byType(TextFormField), findsNothing);
+      await tester.ensureVisible(find.text('Provisioning files'));
+      await tester.tap(find.text('Provisioning files'));
+      expect(op, 'files');
+      await tester.tap(find.text('Enroll public key'));
+      expect(op, 'enroll');
+    },
+  );
+
+  testWidgets(
+    'device editor validates PCR policy and CI runner uses the matching protected profile',
+    (tester) async {
+      tester.view.physicalSize = const Size(1050, 1200);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      await tester.pumpWidget(
+        MaterialApp(theme: theme(), home: const Scaffold()),
+      );
+      final context = tester.element(find.byType(Scaffold));
+      final result = showDialog<DevicePlan>(
+        context: context,
+        builder: (_) =>
+            DeviceEditor(settings: trustedHost, clients: {cluster.client}),
+      );
+      await tester.pumpAndSettle();
+      await tester.enterText(
+        find.byKey(const ValueKey('tpm2.parent')),
+        '0x81000001',
+      );
+      await tester.enterText(find.byKey(const ValueKey('tpm2.pcrs')), '7,7');
+      await tester.tap(find.text('Review profile'));
+      await tester.pumpAndSettle();
+      expect(find.textContaining('Check the client'), findsOneWidget);
+      await tester.enterText(
+        find.byKey(const ValueKey('tpm2.pcrs')),
+        '0, 2, 7',
+      );
+      await tester.tap(find.text('Review profile'));
+      await tester.pumpAndSettle();
+      expect((await result)!.provider, tpm);
+      final ciDevice = machine(
+        azure,
+        changes: {'client': ciMapping.client, 'purpose': 'ci'},
+      );
+      final files = showDialog<Map<String, String>>(
+        context: tester.element(find.byType(Scaffold)),
+        builder: (_) => RunnerEditor(
+          audience: plan.audience,
+          api: trustedHost.api.toString(),
+          env: subject,
+          owner: pin,
+          doc: {'set': testSet, 'revision': 8},
+          row: ciMapping,
+          device: ciDevice,
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.enterText(find.byType(TextFormField), 'b' * 40);
+      await tester.tap(find.text('Preview files'));
+      await tester.pumpAndSettle();
+      final output = (await files)!;
+      final profile = jsonDecode(output['ci-profile.json']!);
+      expect(profile['device_profile_sha256'], ciDevice.digest);
+      expect(profile['device_profile'], ciDevice.path);
+      expect(profile['directory'], ciDevice.directory);
+      expect(output['submit-oidc.yml'], isNot(contains('PASSWORD')));
+    },
+  );
   Json reviewRow(
     String category,
     String target,

@@ -4,7 +4,14 @@ part of 'connect.dart';
 /// existing native vault creates or interprets Envarin device key material.
 class MachineProtection {
   static const variable = 'ENVARIN_DEVICE_PROFILE';
-  static String? get path => Platform.environment[variable];
+  static String? get path {
+    final value = Platform.environment[variable];
+    if (value == null && expectedDigest != null) throw const Rejected();
+    return value;
+  }
+
+  static String? get expectedDigest =>
+      Platform.environment['ENVARIN_DEVICE_PROFILE_SHA256'];
   final Json profile;
   final String digest;
   final Directory directory;
@@ -29,7 +36,12 @@ class MachineProtection {
 
   static Future<MachineProtection> _load(String dir, String label) async {
     final raw = await _read(File(path!));
-    final p = jsonDecode(utf8.decode(raw)) as Json;
+    // The pinned profile selects executable code. Validate the same bytes
+    // we parse, before invoking the helper or creating any vault files.
+    final digest = sha256.convert(raw).toString();
+    if (expectedDigest != null && digest != expectedDigest)
+      throw const Rejected();
+    final p = parseOperatorFile(utf8.decode(raw));
     const fields = {
       'directory',
       'label',
@@ -65,12 +77,7 @@ class MachineProtection {
         provider['token_file'] == Workload.projection) {
       throw const Rejected();
     }
-    return MachineProtection._(
-      p,
-      sha256.convert(raw).toString(),
-      Directory(dir),
-      label,
-    );
+    return MachineProtection._(p, digest, Directory(dir), label);
   }
 
   Future<Json> _call(Json operation) async {

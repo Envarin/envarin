@@ -125,6 +125,12 @@ class ActionTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             gate(self.env)
         assertion.assert_called_once()
+        profile.write_text(json.dumps(dict(data,device_profile_sha256="b"*64)))
+        self.assertEqual(gate(self.env),(0,"ready","9"))
+        self.assertEqual(run.call_args.kwargs["env"]["ENVARIN_DEVICE_PROFILE_SHA256"],"b"*64)
+        profile.write_text(json.dumps(dict(data,device_profile_sha256="bad")))
+        with self.assertRaises(ValueError):
+            gate(self.env)
         policy = dict(helper="/trusted/quote", ak="0x81000011", pcrs="7", verifier="/trusted/relay")
         profile.write_text(json.dumps(dict(data,attestation=policy)))
         self.assertEqual(gate(self.env),(0,"ready","9"))
@@ -137,4 +143,4 @@ class ActionTest(unittest.TestCase):
             profile.write_text(json.dumps(dict(data,attestation={**policy,**change})))
             with self.assertRaises(ValueError):
                 gate(self.env)
-        self.assertEqual(run.call_count,2)
+        self.assertEqual(run.call_count,3)
