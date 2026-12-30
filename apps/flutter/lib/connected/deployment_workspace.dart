@@ -134,6 +134,8 @@ extension DeploymentWorkspace on ConnectedWorkspace {
       'packet': jsonDecode(profile.file),
     });
     final fresh = await head(scope['project'], set, revision: doc['revision']);
+    if (!leaseReady(deploymentOverview(fresh, environment)['lease']))
+      throw const Failure(479);
     final reports = await _request(
       'GET',
       'agents/sets/$set/environments/$environment',

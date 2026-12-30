@@ -79,7 +79,7 @@ The TTL ceiling applies to both Vault tokens and database leases, including rene
 
 ## Publish and run
 
-Compute the lowercase SHA-256 of the exact profile bytes. For example, run `shasum -a 256 /etc/envarin/lease.json`. Set the environment entry `ENVARIN_DATABASE_LEASE` to `sha256:HEX_DIGEST` in the owner-controlled configuration. Leave `DB_USERNAME` and `DB_PASSWORD` unset. Follow the [deployment workflow](deployment-v1.md) to approve and publish that revision. Supply the release ID and receipt independently.
+Compute the lowercase SHA-256 of the exact profile bytes. For example, run `shasum -a 256 /etc/envarin/lease.json`. Use [Workload identities in Flutter](../apps/flutter/README.md#set-up-workload-identities) or set the local secret override `ENVARIN_DATABASE_LEASE` to `sha256:HEX_DIGEST` in the owner-controlled configuration. Leave `DB_USERNAME` and `DB_PASSWORD` unset. Follow the [deployment workflow](deployment-v1.md) to approve and publish that revision. Supply the release ID and receipt independently.
 
 ```sh
 ./scripts/workload.sh run-leased DIR LABEL ISSUER API CLIENT RELEASE RECEIPT INSTANCE \
@@ -90,7 +90,15 @@ The CLI verifies the release and the profile binding before logging into Vault. 
 
 The supervisor periodically refreshes Keycloak authorization, obtains a fresh release challenge and renews the Vault token and database lease as needed. Authorization failure, expiry risk or renewal failure stops the direct child. On exit it requests [synchronous lease revocation](https://developer.hashicorp.com/vault/api-docs/system/leases#revoke-lease) and [revokes the login token](https://developer.hashicorp.com/vault/api-docs/auth/token#revoke-a-token-self). The workload reports process success only after cleanup. An unavailable backend can prevent confirmed cleanup and result delivery. Investigate Vault and PostgreSQL before retrying. TTLs provide a fallback for abrupt host loss. Database role removal alone does not close an already established database session.
 
+The release publisher rejects an inherited, imported or malformed binding and conflicts with static database credentials. For a bound release the CLI rejects ordinary `run` and `check`. The digest describes a profile, so checking it against a process environment cannot verify a leased password.
+
 A changed profile needs a newly approved digest. The file hash covers no credential values. The encrypted exit report attests to the job result. It does not expose a credential, Vault lease ID or application logs.
+
+### Reading signed lease evidence
+
+Update the CLI, device binary and owner bridge together. The encrypted report retains its existing signed context and single result byte. Values 0 and 1 retain the original failure and success meanings with no lease evidence. Exit reports use 2 and 3 for cleanup, or 4 and 5 for database renewal followed by cleanup. The low bit records job success. Older readers reject the extended values. A successful Vault login token renewal alone does not count as database renewal.
+
+The workload emits a cleanup result only after both revocation requests succeed. This is a signed statement by the workload at exit. It provides no live TTL, independent Vault attestation or proof that existing database sessions were terminated. A missing, stale or rejected report requires operator investigation.
 
 ## Verification
 

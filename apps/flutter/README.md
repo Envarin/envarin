@@ -133,6 +133,17 @@ Use the connected desktop or web app with the project owner's relationship and d
 6. Monitor the last signed check-in, expiry and mode-specific results. The active page checks every 30 seconds. **Overdue** means the last verified check-in is older than two minutes. A new revision waits for its own check-in. Validation, queued deliveries and rotation progress are independent of connectivity.
 7. **Revoke** removes the specific binding on publication and prevents further work. Review existing shares separately. Stop the process and disable a retired service account on the customer side. Previously disclosed data cannot be recalled.
 
+### Set up workload identities
+
+In the connected owner workspace, open **Workload identities** and choose a set and environment. The desktop and web apps prepare operator files locally. Export them before locking or switching accounts. These files contain sensitive infrastructure metadata in plaintext. Keep them private and outside the checkout. Never import a realm export, token, credential or device key here.
+
+1. **Vault leases** — Create or open a database lease profile. Save the exact file for the workload host. Bind its digest through the normal change policy and publish the approved revision. Remove effective static database credentials first. A replacement needs the same review as any other configuration change. To end issuance, remove the binding and withdraw the old release. Check existing sessions and leases with the operator.
+2. **Kubernetes** — Map a dedicated Keycloak service client to an exact cluster issuer, namespace and service account. Review the pod fragment before merging it into the workload. It projects a Keycloak token. For a second projection, open the matching enrolled workload profile and the bound Vault profile using `/run/envarin/identity/vault.jwt`. Choose **Include Vault** only for a service account authorized for the displayed role.
+3. **GitHub Actions** — Map a dedicated schema client to an exact branch or protected environment. Use **CI authorization** to check the Agent assignment. **Runner setup** exports a private runner profile and a job fragment for [the action](../../integrations/github-actions/README.md). Independently verify the owner pin, action commit, trusted runner, event, subject and revision. Install the profile outside the checkout. OIDC replaces the client secret. The signing device still requires a protected profile or its separate unlock password.
+4. **Export plan** includes both identity types. Apply the reviewed plan using the server checkout's offline `federation/clients.py` process. Local client matches only indicate a known ID. Editing or deleting a draft leaves the live realm, Vault policies and grants untouched.
+
+For leased releases use [the supervised launch procedure](../../protocol/workload-identity.md). Keep the release receipt independently. Open the signed release evidence to check the workload's last reported renewal and cleanup. An absent report leaves the outcome unknown. The owner UI never polls Vault or receives runtime tokens, lease IDs or database credentials.
+
 ### Monitor and manage secret rotation
 
 Use matching web or desktop, server and Agent builds with schema V21. On the owner device open **Secret rotation** and choose a set and environment. Agent reports refresh every 30 seconds. Stored credentials require an explicit status check.

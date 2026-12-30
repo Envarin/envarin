@@ -3,7 +3,7 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
 
-import 'package:crypto/crypto.dart';
+import 'package:envarin_crypto/lease_profile.dart';
 import 'package:envarin_crypto/envarin_crypto.dart' show Json;
 import 'package:envarin_crypto/scenario.dart' show Rejected;
 import 'federation.dart';
@@ -22,6 +22,7 @@ class DatabaseLease {
   final Stopwatch clock = Stopwatch()..start();
   String? token;
   String? lease;
+  bool renewedDatabase = false;
   late int authDeadline, dbDeadline;
   late bool authRenewable, dbRenewable;
   int get limit => profile['max_ttl_seconds'];
@@ -32,45 +33,17 @@ class DatabaseLease {
 
   static Future<DatabaseLease> open(String file, String? binding) async {
     final path = File(file);
-    _require(path.isAbsolute && await path.length() <= 16384);
+    _require(path.isAbsolute && await path.length() <= LeaseProfile.maxBytes);
     final raw = await path.readAsBytes();
-    _require(binding == 'sha256:${sha256.convert(raw)}');
-    final p = jsonDecode(utf8.decode(raw)) as Json;
-    const names = [
-      'auth_mount',
-      'auth_role',
-      'database_mount',
-      'database_role',
-    ];
+    final profile = LeaseProfile.parse(raw);
+    final p = profile.data;
     _require(
-      p.keys.every(
-            {
-              ...names,
-              'origin',
-              'token_file',
-              'ca_file',
-              'max_ttl_seconds',
-            }.contains,
-          ) &&
-          names.every(
-            (k) => RegExp(r'^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,126}$').hasMatch(p[k]),
-          ) &&
-          p['max_ttl_seconds'] is int &&
-          p['max_ttl_seconds'] >= 30 &&
-          p['max_ttl_seconds'] <= 3600 &&
+      binding == profile.binding &&
           File(p['token_file']).isAbsolute &&
           p['token_file'] !=
               Platform.environment['ENVARIN_KUBERNETES_TOKEN_FILE'],
     );
     final origin = Uri.parse(p['origin']);
-    _require(
-      origin.scheme == 'https' &&
-          origin.host.isNotEmpty &&
-          origin.userInfo.isEmpty &&
-          origin.path.isEmpty &&
-          !origin.hasQuery &&
-          !origin.hasFragment,
-    );
     SecurityContext? tls;
     if (p.containsKey('ca_file')) {
       _require(File(p['ca_file']).isAbsolute);
@@ -167,6 +140,7 @@ class DatabaseLease {
       });
       _require(renewed['lease_id'] == lease);
       dbDeadline = _deadline(start, renewed);
+      renewedDatabase = true;
       dbRenewable = renewed['renewable'] == true;
     }
     _require(remaining >= 15000);

@@ -153,6 +153,8 @@ class Workload {
     if (action == 'fetch') return 'retrieved';
     final check = action == 'check';
     final leased = action == 'run-leased';
+    if (leased != values.containsKey(LeaseProfile.marker))
+      throw const Rejected();
     if (leased && (leaseFile == null || refresh == null))
       throw const Rejected();
     if (!check &&
@@ -177,13 +179,16 @@ class Workload {
     }
 
     final bool success;
+    bool? leaseRenewed;
     if (leased) {
       final childValues = Map<String, String>.of(values);
       final lease = await DatabaseLease.open(
         leaseFile!,
-        childValues.remove('ENVARIN_DATABASE_LEASE'),
+        childValues.remove(LeaseProfile.marker),
       );
       success = await lease.supervise(command, childValues, renew);
+      // supervise only returns after both cleanup calls have succeeded.
+      leaseRenewed = lease.renewedDatabase;
     } else if (check) {
       final host = Platform.environment;
       var matches = true;
@@ -222,6 +227,7 @@ class Workload {
       'challenge': challenge['nonce'],
       'observed': (DateTime.now().millisecondsSinceEpoch ~/ 1000).toString(),
       'success': success,
+      if (leaseRenewed != null) 'lease_renewed': leaseRenewed,
     });
     await session.request(
       'POST',

@@ -3,6 +3,7 @@ import 'dart:io';
 import 'dart:convert';
 import 'dart:math';
 import 'package:envarin_crypto/account.dart';
+import 'package:envarin_crypto/lease_profile.dart';
 import 'package:envarin_lab/connected/auth.dart';
 import 'package:envarin_lab/connected/loopback.dart';
 import 'package:envarin_lab/connected/workspace.dart';
@@ -12,6 +13,26 @@ void check(bool valid) {
 }
 
 Future<void> main(List<String> args) async {
+  if (args.first == '--federation-plan') {
+    final plan = FederationPlan('https://id.example.invalid/realms/envarin', [
+      FederatedClient(
+        'kubernetes',
+        'cluster',
+        'lab-leased',
+        'system:serviceaccount:default:worker',
+        issuer: 'https://lab.invalid',
+        jwks: 'https://lab.invalid/openid/v1/jwks',
+      ),
+      FederatedClient(
+        'github',
+        'actions',
+        'lab-schema',
+        'repo:example/service:ref:refs/heads/main',
+      ),
+    ]);
+    stdout.writeln(prettyIdentity(plan.export()));
+    return;
+  }
   final settings = Settings(args[0], args[1], args[2]);
   final login = await loopback(settings, (uri) async {
     stdout.writeln(uri);
@@ -581,6 +602,8 @@ Future<void> exerciseAgent(
   await exerciseReferences(owner, recipient, project, env, reviewer, code);
   await exerciseSchemas(owner, recipient, project, env, reviewer, code);
   await exerciseDirect(owner, recipient, project, env, reviewer, code);
+  if (Platform.environment['ENVARIN_TEST_LEASE'] == '1')
+    await exerciseLease(owner, recipient, project, env, reviewer, code);
   final first = await current();
   final added = await owner.enrollAgent(
     first,
@@ -1477,4 +1500,95 @@ Future<void> exerciseDirect(
   check(owner.directItems(await current(), env).single.snapshot == reloaded);
   owner.disconnectRotation();
   stdout.writeln('DIRECT_OK');
+}
+
+Future<void> exerciseLease(
+  ConnectedWorkspace owner,
+  ConnectedWorkspace recipient,
+  String project,
+  String env,
+  Json reviewer,
+  String code,
+) async {
+  stdout.writeln('LEASE');
+  final input = jsonDecode(stdin.readLineSync()!);
+  final profile = LeaseProfile.parse(base64.decode(input['profile']));
+  final set = await owner.createSet(project, 'Leased worker');
+  Future<Json> current() => owner.head(project, set);
+  final doc = await current();
+  final setup = owner.identitiesFor(doc, env)..lease = profile;
+  check(setup.lease!.binding == input['binding']);
+  await owner.configureChanges(env, 'approval', approvals: 1, set: set);
+  final proposal = await owner.prepareLease(doc, env, profile);
+  final result = await owner.submitPrepared(
+    proposal,
+    'Bind the approved database lease profile',
+  );
+  check(
+    result['status'] == 'pending' &&
+        owner.deploymentOverview(await current(), env)['lease']['present'] ==
+            false,
+  );
+  final review = await recipient.inspectChange(
+    project,
+    (await recipient.reviews(reviewer)).single,
+    reviewer: reviewer,
+    code: code,
+  );
+  await recipient.decideChange(review, 'approve', reviewer: reviewer);
+  final signed = await owner.inspectChange(
+    project,
+    (await owner.changes(set)).first,
+  );
+  await owner.decideChange(signed, 'publish');
+  final active = await current();
+  final lease = owner.deploymentOverview(active, env)['lease'];
+  check(
+    leaseReady(lease) &&
+        lease['binding'] == profile.binding &&
+        !jsonEncode(active).contains(profile.binding),
+  );
+  await denied(owner.prepareLease(active, env, profile), 479);
+  final machine = owner.enrollWorkload(
+    active,
+    env,
+    'Leased deployment',
+    newWorkloadTarget(),
+    agentPrincipal(
+      'lab-leased',
+      '00000000-0000-4000-8000-000000000009',
+      input['pin'],
+      jsonEncode(input['contact']),
+    ),
+  );
+  final issued = await owner.publishRelease(active, env, machine);
+  stdout.writeln(jsonEncode({'id': issued.id, 'receipt': issued.receipt}));
+  check(stdin.readLineSync() == 'CLEAN');
+  final row = (await owner.releases(set, env)).single;
+  final data = await owner.inspectRelease(active, env, row, issued.receipt);
+  final report = data['observations'].single;
+  check(
+    report['mode'] == 'exit' &&
+        report['success'] == true &&
+        report['lease']['renewed'] == true &&
+        report['lease']['cleanup'] == true,
+  );
+  await owner.withdrawRelease(set, issued.id);
+  await owner.configureChanges(env, 'immediate', set: set);
+  await owner.submitPrepared(
+    await owner.prepareLease(active, env, null),
+    'End lease issuance',
+  );
+  check(
+    owner.deploymentOverview(await current(), env)['lease']['present'] == false,
+  );
+  await owner.edit(await current(), {
+    'action': 'add',
+    'kind': 'secret',
+    'name': 'DB_PASSWORD',
+    'environment': env,
+    'value': 'SYNTHETIC_CONFLICT',
+  }, '');
+  await denied(owner.prepareLease(await current(), env, profile), 479);
+  stdout.writeln('LEASE_OK');
 }

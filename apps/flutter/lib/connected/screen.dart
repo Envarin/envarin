@@ -4,6 +4,7 @@ import 'dart:convert';
 import 'package:envarin_formats/schema.dart';
 import 'package:file_selector/file_selector.dart';
 import 'package:envarin_crypto/account.dart';
+import 'package:envarin_crypto/lease_profile.dart';
 import 'package:envarin_crypto/distribution.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -32,6 +33,8 @@ part 'history.dart';
 part 'references.dart';
 part 'schemas.dart';
 part 'deployments.dart';
+part 'workload_identities.dart';
+part 'workload_forms.dart';
 part 'deployment_forms.dart';
 part 'schema_editor.dart';
 part 'readiness.dart';
@@ -45,6 +48,7 @@ enum PageId {
   projects('Projects', LucideIcons.box),
   config('Configuration', LucideIcons.slidersHorizontal),
   rotations('Secret rotation', LucideIcons.refreshCw),
+  workloads('Workload identities', LucideIcons.fingerprint),
   deployments('Deployments', LucideIcons.rocket),
   schemas('Schemas', LucideIcons.listChecks),
   references('References', LucideIcons.network),
@@ -62,6 +66,7 @@ enum PageId {
   bool get needsProject => const {
     config,
     rotations,
+    workloads,
     recertification,
     audit,
     schemas,
@@ -87,6 +92,7 @@ class _ConnectedState extends State<ConnectedScreen>
   ConnectedWorkspace? session;
   ConnectedWorkspace get ws => session!;
   PageId page = PageId.identities;
+  String workloadTab = 'vault';
   Json? project, doc, view;
   Json? selectedInvite, receivedGrant;
   final List<Json> availableShares = [];
@@ -261,6 +267,10 @@ class _ConnectedState extends State<ConnectedScreen>
           'The current references or rules prevent this rollback. Check the source sets and try again.',
         409 when page == PageId.rotations =>
           'The assignment, journal or pending request has changed. Refresh before deciding again.',
+        478 =>
+          'Invalid workload profile or federation plan. Check the trusted issuer, audience, paths and exact client subjects.',
+        479 =>
+          'Cannot bind this lease. Check the local secret declaration, static credentials and current revision.',
         476 =>
           'Cannot reach the paired rotation host. Check the code, origin and policy, then start a fresh session.',
         477 =>
@@ -366,6 +376,7 @@ class _ConnectedState extends State<ConnectedScreen>
         await loadReviews(environment);
       case PageId.audit:
         await loadAudit();
+      case PageId.workloads:
       case PageId.deployments:
       case PageId.schemas:
       case PageId.references:
@@ -424,14 +435,17 @@ class _ConnectedState extends State<ConnectedScreen>
       graph = linked;
       return;
     }
-    final checking = page == PageId.schemas || page == PageId.deployments;
+    final checking =
+        page == PageId.schemas ||
+        page == PageId.deployments ||
+        page == PageId.workloads;
     if (checking && env == 'base') {
       // No deployment scope yet. Keep the selection without opening any values.
       doc = head;
       return;
     }
     if (checking) {
-      final projectView = page == PageId.deployments
+      final projectView = page != PageId.schemas
           ? ws.deploymentOverview
           : ws.schemaView;
       final result = projectView(head, env);
@@ -446,7 +460,10 @@ class _ConnectedState extends State<ConnectedScreen>
             ? result['title']
             : projectView(h, env)['title'];
       }
-      if (page == PageId.deployments) {
+      if (page == PageId.workloads) {
+        roster = await ws.agentOverview(head, env);
+      }
+      if (page == PageId.deployments || page == PageId.workloads) {
         releases = await ws.releases(head['set'], env);
         await ws.head(pid, head['set'], revision: head['revision']);
       }
@@ -865,6 +882,8 @@ class _ConnectedState extends State<ConnectedScreen>
                                 ...recertificationPage()
                               else if (page == PageId.audit)
                                 ...auditPage()
+                              else if (page == PageId.workloads)
+                                ...workloadPage()
                               else if (page == PageId.deployments)
                                 ...deploymentsPage()
                               else if (page == PageId.schemas)

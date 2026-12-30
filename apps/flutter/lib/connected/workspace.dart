@@ -8,6 +8,7 @@ import 'package:envarin_crypto/owner_rotation.dart';
 import 'package:envarin_crypto/rotation_channel.dart';
 import 'package:envarin_crypto/rejected.dart';
 import 'package:http/http.dart' as http;
+import 'package:envarin_crypto/lease_profile.dart';
 import 'auth.dart';
 
 part 'access.dart';
@@ -21,6 +22,7 @@ part 'history_workspace.dart';
 part 'reference_workspace.dart';
 part 'schema_workspace.dart';
 part 'deployment_workspace.dart';
+part 'workload_workspace.dart';
 
 String _identifier() {
   final random = Random.secure();
@@ -52,7 +54,9 @@ class ConnectedWorkspace {
   final _receipts = <String, String>{};
   final _checkpoints = <String, ({Json head, Json? witness})>{};
   DirectRotationSession? _direct;
+  final _identityPlans = <(String, String, String), IdentitySetup>{};
   void lock() {
+    _identityPlans.clear();
     disconnectRotation();
     _checkpoints.clear();
     _workloads.clear();

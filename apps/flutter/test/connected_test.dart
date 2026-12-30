@@ -1,3 +1,4 @@
+import 'package:envarin_crypto/lease_profile.dart';
 import 'dart:convert';
 import 'package:envarin_crypto/rotation_channel.dart';
 import 'dart:typed_data';
@@ -326,6 +327,335 @@ void main() {
       expect(find.text('Check deployments'), findsOneWidget);
     },
   );
+
+  final sampleLease = LeaseProfile.create({
+    'origin': 'https://vault.example.invalid:8200',
+    'auth_mount': 'kubernetes',
+    'auth_role': 'payments',
+    'database_mount': 'database',
+    'database_role': 'reader',
+    'max_ttl_seconds': 300,
+    'token_file': '/run/envarin/identity/vault.jwt',
+  });
+  final cluster = FederatedClient(
+    'kubernetes',
+    'prod-cluster',
+    'payments-deployer',
+    'system:serviceaccount:payments:worker',
+    issuer: 'https://cluster.example.invalid',
+    jwks: 'https://cluster.example.invalid/openid/v1/jwks',
+  );
+  final ciMapping = FederatedClient(
+    'github',
+    'github-actions',
+    'schema-ci',
+    'repo:DoctorBox/payments:environment:Production',
+  );
+  final plan = FederationPlan(
+    'https://login.example.invalid/realms/doctorbox',
+    [cluster, ciMapping],
+  );
+
+  test(
+    'Vault binds exact profile bytes and rejects credentials or unsafe routing',
+    () {
+      final duplicate = sampleLease.file.replaceFirst(
+        '{',
+        '{"origin":"https://other.invalid",',
+      );
+      expect(
+        () => LeaseProfile.parse(utf8.encode(duplicate)),
+        throwsA(anything),
+      );
+      final bytes = utf8.encode(sampleLease.file);
+      expect(
+        LeaseProfile.parse(bytes).binding,
+        'sha256:${sha256.convert(bytes)}',
+      );
+      expect(
+        LeaseProfile.parse([...bytes, 32]).binding,
+        isNot(sampleLease.binding),
+      );
+      for (final change in [
+        {'token': 'secret'},
+        {'origin': 'http://vault.example.invalid'},
+        {'origin': 'https://u@vault.example.invalid'},
+        {'max_ttl_seconds': 29},
+        {'max_ttl_seconds': 3601},
+        {'max_ttl_seconds': '90'},
+        {'token_file': 'relative'},
+        {'token_file': '/x/../y'},
+        {'token_file': '/run/envarin/identity/keycloak.jwt'},
+        {'ca_file': sampleLease.data['token_file']},
+        {'database_role': 'a/b'},
+      ]) {
+        expect(
+          () => LeaseProfile.create({...sampleLease.data, ...change}),
+          throwsA(anything),
+        );
+      }
+      expect(leaseReady(null), isFalse);
+      expect(leaseReady({'present': false, 'conflict': true}), isTrue);
+      expect(
+        leaseReady({'present': true, 'valid': false, 'conflict': false}),
+        isFalse,
+      );
+      expect(
+        leaseReady({'present': true, 'valid': true, 'conflict': true}),
+        isFalse,
+      );
+    },
+  );
+  test(
+    'exact subjects and scoped clients survive a federation plan round trip',
+    () {
+      final saved = prettyIdentity(plan.export());
+      expect(FederationPlan.parse(saved).export(), equals(plan.export()));
+      for (final other in [
+        saved.replaceFirst('Production', '*'),
+        saved.replaceFirst(
+          '"schema-ci":',
+          '"schema-ci":"repo:other/app:environment:Prod","schema-ci":',
+        ),
+        saved.replaceFirst('environment:Production', 'pull_request'),
+        saved.replaceFirst('https:', 'http:'),
+        saved.replaceFirst('schema-ci', cluster.client),
+        saved.replaceFirst('payments:worker', 'payments:Worker'),
+        saved.replaceFirst(
+          '"github",',
+          '"github", "jwks":"https://example.invalid",',
+        ),
+        saved.replaceFirst('"providers":', '"token":"a","providers":'),
+      ]) {
+        expect(() => FederationPlan.parse(other), throwsA(isA<Failure>()));
+      }
+      expect(
+        () => FederationPlan(plan.audience, [
+          cluster,
+          FederatedClient(
+            'kubernetes',
+            'different',
+            'other',
+            cluster.subject,
+            issuer: cluster.issuer,
+            jwks: cluster.jwks,
+          ),
+        ]),
+        throwsA(isA<Failure>()),
+      );
+      final branch = FederatedClient(
+        'github',
+        'actions',
+        'main',
+        'repo:example/app:ref:refs/heads/main',
+      );
+      expect(branch.source, 'https://token.actions.githubusercontent.com');
+    },
+  );
+  test(
+    'pod tokens are separate and runner jobs use a pinned action without a client secret',
+    () {
+      final kube = cluster.projection(plan.audience);
+      expect(jsonEncode(kube), isNot(contains('vault.jwt')));
+      final spec = cluster.projection(plan.audience, vault: true)['spec'];
+      expect(spec['automountServiceAccountToken'], false);
+      expect(spec['serviceAccountName'], 'worker');
+      final tokens = spec['volumes'][0]['projected']['sources'] as List;
+      expect(tokens.map((t) => t['serviceAccountToken']['audience']), [
+        plan.audience,
+        'vault',
+      ]);
+      expect(tokens.map((t) => t['serviceAccountToken']['path']), [
+        'keycloak.jwt',
+        'vault.jwt',
+      ]);
+      final runner = ciMapping.runner(
+        audience: plan.audience,
+        api: 'https://api.example.invalid',
+        set: testSet,
+        environment: subject,
+        owner: pin,
+        directory: '/etc/ci',
+        label: 'runner',
+        deviceProfile: '/etc/device.json',
+      );
+      expect(runner['client'], ciMapping.client);
+      expect(runner['owner_pin'], pin);
+      expect(jsonEncode(runner), isNot(contains('secret')));
+      expect(
+        () => ciMapping.actionStep('main', 7, protected: true),
+        throwsA(isA<Failure>()),
+      );
+      final action = ciMapping.actionStep('a' * 40, 7, protected: true);
+      expect(action, contains('submit-oidc'));
+      expect(action, contains('id-token: write'));
+      expect(action, isNot(contains('PASSWORD')));
+      expect(
+        ciMapping.actionStep('a' * 40, 7, protected: false),
+        contains('secrets.ENVARIN_CI_PASSWORD'),
+      );
+    },
+  );
+  testWidgets(
+    'lease status gates binding and preserves historical cleanup evidence',
+    (tester) async {
+      tester.view.physicalSize = const Size(360, 1200);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      String? op;
+      Future<void> render(bool conflict) => tester.pumpWidget(
+        MaterialApp(
+          theme: theme(),
+          home: Scaffold(
+            body: SingleChildScrollView(
+              child: Column(
+                children: [
+                  LeasePanel(
+                    profile: sampleLease,
+                    status: {
+                      'local': true,
+                      'present': false,
+                      'conflict': conflict,
+                    },
+                    onAction: (v) => op = v,
+                  ),
+                  ObservationRow(
+                    report: {
+                      'observed': '$instant',
+                      'mode': 'exit',
+                      'instance': subject,
+                      'success': true,
+                      'lease': {'cleanup': true, 'renewed': true},
+                    },
+                    current: false,
+                    now: DateTime.utc(2026, 12, 30),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      );
+      await render(true);
+      expect(find.text('Static credentials'), findsOneWidget);
+      expect(find.text('Bind profile'), findsNothing);
+      expect(find.text('Stale'), findsOneWidget);
+      expect(find.textContaining('Renewed and released'), findsOneWidget);
+      await render(false);
+      await tester.ensureVisible(find.text('Bind profile'));
+      await tester.tap(find.text('Bind profile'));
+      expect(op, 'bind');
+    },
+  );
+  testWidgets(
+    'federation setup shows only selected mappings and exports a combined plan',
+    (tester) async {
+      tester.view.physicalSize = const Size(360, 1200);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      for (final row in plan.clients) {
+        String? op;
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: theme(),
+            home: Scaffold(
+              body: SingleChildScrollView(
+                child: FederationPanel(
+                  kind: row.kind,
+                  plan: plan,
+                  clients: {row.client},
+                  onAction: (v, r) => op = v,
+                ),
+              ),
+            ),
+          ),
+        );
+        expect(find.text('Client ID found locally'), findsOneWidget);
+        expect(find.text(row.client), findsOneWidget);
+        expect(
+          find.text(plan.clients.firstWhere((r) => r != row).client),
+          findsNothing,
+        );
+        await tester.tap(find.text('Export plan'));
+        expect(op, 'export');
+        final button = find.text(
+          row == cluster ? 'Pod template' : 'Runner setup',
+        );
+        await tester.ensureVisible(button);
+        await tester.tap(button);
+        expect(op, row == cluster ? 'pod' : 'runner');
+      }
+    },
+  );
+  testWidgets(
+    'owner forms reject ambiguous subjects and preserve exact runner scope',
+    (tester) async {
+      tester.view.physicalSize = const Size(1024, 1100);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      Future<T?> present<T>(Widget editor) {
+        return showDialog<T>(
+          context: tester.element(find.byType(Scaffold)),
+          builder: (_) => editor,
+        );
+      }
+
+      Future<void> submit(String button) async {
+        await tester.tap(find.text(button));
+        await tester.pumpAndSettle();
+      }
+
+      await tester.pumpWidget(
+        MaterialApp(theme: theme(), home: const Scaffold()),
+      );
+      final lease = present<LeaseProfile>(LeaseEditor(profile: sampleLease));
+      await tester.pumpAndSettle();
+      await submit('Review profile');
+      expect((await lease)?.binding, sampleLease.binding);
+      final edited = present<FederationPlan>(
+        FederationEditor(
+          kind: 'github',
+          issuer: plan.audience,
+          plan: plan,
+          current: ciMapping,
+          clients: {ciMapping.client},
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.enterText(
+        find.byType(TextFormField).last,
+        'repo:DoctorBox/payments:ref:refs/heads/*',
+      );
+      await submit('Save mapping');
+      expect(find.textContaining('Check the HTTPS audience'), findsOneWidget);
+      await tester.enterText(
+        find.byType(TextFormField).last,
+        ciMapping.subject,
+      );
+      await submit('Save mapping');
+      expect((await edited)?.export(), plan.export());
+      final output = present<Map<String, String>>(
+        RunnerEditor(
+          audience: plan.audience,
+          api: 'https://api.example.invalid',
+          env: subject,
+          owner: pin,
+          doc: {'set': testSet, 'revision': 7},
+          row: ciMapping,
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.enterText(find.byType(TextFormField).last, 'c' * 40);
+      await submit('Preview files');
+      final files = (await output)!;
+      final ci = jsonDecode(files['ci-profile.json']!);
+      expect(ci['set'], testSet);
+      expect(ci['environment'], subject);
+      expect(ci['owner_pin'], pin);
+      expect(files['submit-oidc.yml'], contains("revision: '7'"));
+    },
+  );
+
   Json reviewRow(
     String category,
     String target,
@@ -2342,10 +2672,19 @@ void main() {
       throwsStateError,
     );
     final input = {'head': source, 'environment': relation};
+    final overview = deployment('overview', input);
     expect(
-      deployment('overview', input).keys,
-      unorderedEquals(['ready', 'status', 'title']),
+      overview.keys,
+      unorderedEquals(['ready', 'status', 'title', 'lease']),
     );
+    expect(overview['lease'], {
+      'present': false,
+      'conflict': false,
+      'valid': true,
+      'local': true,
+      'entry': null,
+      'binding': null,
+    });
     expect(() => deployment('snapshot', input), throwsStateError);
     expect(() => deployment('key', {}), throwsStateError);
     final typed = reopened.config({

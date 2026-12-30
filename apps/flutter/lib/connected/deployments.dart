@@ -39,6 +39,11 @@ extension _Deployments on _ConnectedState {
               () => run(() => load(PageId.schemas)),
             ),
             _status(report['status']),
+            action(
+              LucideIcons.fingerprint,
+              'Workload identities',
+              () => run(() => load(PageId.workloads)),
+            ),
           ] else
             action(
               LucideIcons.slidersHorizontal,
@@ -49,6 +54,13 @@ extension _Deployments on _ConnectedState {
       ),
       if (report != null) ...[
         const SizedBox(height: 18),
+        if (report['lease']?['present'] == true)
+          Text(
+            leaseReady(report['lease'])
+                ? 'Vault lease profile bound. Use run-leased on the workload.'
+                : 'Lease conflict. Resolve the profile binding or static database credentials before deployment.',
+            style: label,
+          ),
         if (report['ready'] != true)
           const Text(
             'Publication blocked. Review the schema and effective inputs in Readiness.',
@@ -116,7 +128,8 @@ extension _Deployments on _ConnectedState {
                           action(
                             LucideIcons.rocket,
                             'Publish release',
-                            report['ready'] == true
+                            report['ready'] == true &&
+                                    leaseReady(report['lease'])
                                 ? () => run(() => publish(profile))
                                 : null,
                             primary: true,

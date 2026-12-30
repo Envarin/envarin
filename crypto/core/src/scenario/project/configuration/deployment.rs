@@ -153,6 +153,7 @@ pub(super) enum Deployment {
         challenge: String,
         observed: String,
         success: bool,
+        lease_renewed: Option<bool>,
     },
     Evidence {
         release: Release,
@@ -161,6 +162,40 @@ pub(super) enum Deployment {
         set: String,
         reports: Vec<Packet>,
     },
+}
+
+const LEASE_KEY: &str = "ENVARIN_DATABASE_LEASE";
+
+fn lease_digest(value: &str) -> bool {
+    value.strip_prefix("sha256:").is_some_and(|hex| {
+        hex.len() == 64
+            && hex
+                .bytes()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    })
+}
+
+// Return only a well-formed commitment, never arbitrary content stored under
+// the reserved key. Check effective values including imported declarations.
+fn lease_overview(doc: &Document, env: &str) -> Value {
+    let view = doc.view(env, None);
+    let Some(rows) = view["entries"].as_array() else {
+        return Value::Null;
+    };
+    let conflict = rows.iter().any(|e| {
+        matches!(e["name"].as_str(), Some("DB_USERNAME" | "DB_PASSWORD"))
+            && e.get("value").is_some()
+    });
+    let marker = rows.iter().find(|e| e["name"] == LEASE_KEY);
+    let binding = marker
+        .and_then(|e| e["value"].as_str())
+        .filter(|v| lease_digest(v));
+    let local = marker.is_none_or(|e| e["kind"] == "secret" && e.get("reference").is_none());
+    let present = marker.is_some_and(|e| e.get("value").is_some());
+    let valid = !present
+        || (local && binding.is_some() && marker.is_some_and(|e| e["origin"] == "override"));
+    json!({"conflict":conflict,"local":local,"present":present,"valid":valid,
+      "entry":marker.map(|e|&e["id"]),"binding":binding})
 }
 
 fn mode_valid(mode: &str) -> bool {
@@ -174,7 +209,9 @@ impl Deployment {
                 let doc = head.open(h)?;
                 doc.validate()?;
                 let result = doc.readiness(&environment);
-                Ok(json!({"title":doc.title,"ready":result["ready"],"status":result["status"]}))
+                Ok(
+                    json!({"title":doc.title,"ready":result["ready"],"status":result["status"],"lease":lease_overview(&doc,&environment)}),
+                )
             }
             Self::Enroll {
                 project,
@@ -256,6 +293,10 @@ impl Deployment {
                 let evidence = doc.evidence(h, &head, &environment, &reports)?;
                 ensure(evidence["required"] == false || evidence["ready"] == true)?;
                 let (values, status) = resolve(&head, h, &environment)?;
+                if values.contains_key(LEASE_KEY) {
+                    let lease = lease_overview(&doc, &environment);
+                    ensure(lease["valid"] == true && lease["conflict"] == false)?;
+                }
                 // A checker must have at least one managed input to measure.
                 ensure(!values.is_empty())?;
                 let context = vec![
@@ -288,9 +329,23 @@ impl Deployment {
                 challenge,
                 observed,
                 success,
+                lease_renewed,
             } => {
                 release.check(h, true, &receipt)?;
                 ensure(mode_valid(&mode))?;
+                // Legacy results use 0/1. Reserve 2/3 for a cleaned up lease,
+                // 4/5 for renewal and cleanup. The low bit remains job success.
+                let mut result = u8::from(success);
+                if let Some(renewed) = lease_renewed {
+                    let values: BTreeMap<String, String> = release.packet.open(h, "release")?;
+                    ensure(
+                        mode == "exit"
+                            && values.get(LEASE_KEY).is_some_and(|v| lease_digest(v))
+                            && !values.contains_key("DB_USERNAME")
+                            && !values.contains_key("DB_PASSWORD"),
+                    )?;
+                    result += if renewed { 4 } else { 2 };
+                }
                 let context = vec![
                     release.packet.context[9].clone(),
                     receipt,
@@ -305,7 +360,7 @@ impl Deployment {
                     &release.owner.encryption,
                     "report",
                     context,
-                    &u8::from(success)
+                    &result
                 )?))
             }
             Self::Evidence {
@@ -331,10 +386,12 @@ impl Deployment {
                     )?;
                     report.check(&release.workload.signing, "report")?;
                     let result: u8 = report.open(h, "report")?;
-                    ensure(result <= 1)?;
-                    observations.push(
-                        json!({"instance":c[2],"mode":c[3],"challenge":c[4],"observed":c[5],"success":result==1}),
-                    );
+                    ensure(result <= 1 || (c[3] == "exit" && result <= 5))?;
+                    let mut observation = json!({"instance":c[2],"mode":c[3],"challenge":c[4],"observed":c[5],"success":result%2==1});
+                    if result >= 2 {
+                        observation["lease"] = json!({"renewed":result>=4,"cleanup":true});
+                    }
+                    observations.push(observation);
                 }
                 Ok(
                     json!({"environment":scope[3],"target":scope[6],"pin":scope[5],"client":scope[7],"subject":scope[8],"digest":scope.get(10),"revision":scope[2],"readiness":scope.get(11).map(String::as_str).unwrap_or("unavailable"),"observations":observations}),
@@ -376,6 +433,19 @@ mod tests {
             values(&json!({"entries":[{"name":"LAB","value":""}]})).unwrap()["LAB"],
             ""
         );
+    }
+
+    #[test]
+    fn lease_overview_never_returns_malformed_secret_values() {
+        let doc:Document=serde_json::from_value(json!({"title":"payments","local":{
+          "one":{"name":LEASE_KEY,"kind":"secret","environments":{"prod":{"override":"private-marker"}}},
+          "two":{"name":"DB_PASSWORD","kind":"secret","environments":{"prod":{"override":"private-password"}}}}})).unwrap();
+        let data = lease_overview(&doc, "prod");
+        assert_eq!(data["valid"], false);
+        assert_eq!(data["conflict"], true);
+        assert!(!data.to_string().contains("private"));
+        assert!(lease_digest(&format!("sha256:{}", "a".repeat(64))));
+        assert!(!lease_digest(&format!("sha256:{}", "A".repeat(64))));
     }
 
     #[test]
@@ -433,6 +503,7 @@ mod tests {
                 challenge: "nonce".into(),
                 observed: "1700000000".into(),
                 success,
+                lease_renewed: None,
             }
             .execute(&machine)
         };

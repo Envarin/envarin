@@ -295,7 +295,7 @@ class _EvidenceState extends State<EvidenceDialog> {
             ),
             const SizedBox(height: 8),
             const Text(
-              'Environment checks compare all managed inputs. Job results only describe process exit. Reports expire after five minutes. Reopen to fetch the latest reports.',
+              'Environment checks compare all managed inputs. Leased jobs also report completion of Vault cleanup. Reports expire after five minutes. Reopen to fetch the latest reports.',
               style: small,
             ),
             if (reports.isEmpty)
@@ -360,6 +360,11 @@ class ObservationRow extends StatelessWidget {
               style: label,
             ),
             Text(_date(int.parse(report['observed'])), style: small),
+            if (report['lease']?['cleanup'] == true)
+              Text(
+                'Vault lease  ·  ${report["lease"]["renewed"] == true ? "Renewed and released" : "Released"}  ·  Login revoked',
+                style: small,
+              ),
           ],
         ),
         const SizedBox(height: 6),
