@@ -222,7 +222,7 @@ extension ReferenceWorkspace on ConnectedWorkspace {
     if (batch['status'] == 'blocked' ||
         batch['updates'] is! Map ||
         batch['signature'] == null)
-      throw const Failure(422);
+      throw Failure(422, batch);
     return PreparedUpdate._(
       active['project'],
       active['set'],

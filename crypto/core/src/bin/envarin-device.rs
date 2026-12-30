@@ -20,9 +20,14 @@ fn main() -> std::io::Result<()> {
         return Ok(());
     }
     #[cfg(unix)]
-    if kind == "audit-verify" {
-        let (output, code) =
-            envarin_core::scenario::audit::verify_command(&args.collect::<Vec<_>>());
+    if matches!(kind.as_str(), "audit-verify" | "audit-package") {
+        use envarin_core::scenario::audit;
+        let command = if kind == "audit-package" {
+            audit::package_command
+        } else {
+            audit::verify_command
+        };
+        let (output, code) = command(&args.collect::<Vec<_>>());
         println!("{output}");
         std::process::exit(code);
     }

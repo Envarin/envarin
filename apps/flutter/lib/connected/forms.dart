@@ -42,6 +42,10 @@ Future<String?> loadFiles(List<XFile> files) async {
 
 Future<bool> saveVault(String bundle) async {
   final name = 'envarin-${DateTime.now().millisecondsSinceEpoch}.vault';
+  return saveLocalFile(name, bundle);
+}
+
+Future<bool> saveLocalFile(String name, String bundle) async {
   final place = await getSaveLocation(suggestedName: name);
   if (place == null) return false;
   await XFile.fromData(

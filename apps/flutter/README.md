@@ -20,7 +20,7 @@ The launcher builds the clients using a temporary environment file. It serves th
 4. **Members** lets owners invite a Keycloak subject or suspend a member. The recipient can accept from **Relationships**. A membership alone does not grant an owner’s project keys. **Devices** lists enrolled devices and permits revocation. Revocation does not erase existing copies.
 5. The local session ends on expiry, explicit exit or reload. The Keycloak browser session can remain active. Sign in again and reselect your device. Each selected relationship is tied to one access token.
 
-The connected UI manages owner-held sets. It signs encrypted changes locally, detects stale revisions and can submit changes that require approval. Use the CLI for recipient change proposals, exports and additional device creation. A fresh device does not automatically acquire another device’s encrypted sets. Back up the encrypted file and both passwords separately before relying on an identity. This preview has no lost-device recovery UI.
+The connected UI manages owner-held sets. It signs encrypted changes locally, detects stale revisions and can submit changes that require approval. Use the CLI for recipient change proposals, plaintext file exports and additional device creation. A fresh device does not automatically acquire another device’s encrypted sets. Back up the encrypted file and both passwords separately before relying on an identity. This preview has no lost-device recovery UI.
 
 ### Share an environment with a deployment partner
 
@@ -78,6 +78,33 @@ Use **References** on the connected owner device. Start with two sets under the 
 
 See [reference resolution](../../protocol/references-v1.md) for permissions, history, size limits and consistency checks.
 
+### Check schemas and deployment readiness
+
+In the connected owner workspace, choose **Schemas** and a named environment. **Recheck** fetches the published snapshot. Select another revision for a read-only check against its original inputs and rules. The result describes that snapshot only. It does not publish a release or check a running service.
+
+1. Choose **Import schema**. Load a local YAML or JSON file or enter a definition. This can be the output of the [Quarkus generator](../../integrations/quarkus/README.md). Check its origin yourself. The editor displays the file locally, including any ordinary defaults. Keep credentials out of schemas.
+2. In **Project**, add constraints for this set across environments. In **Environment**, tighten them for the selected environment only. Choose **Adjust rule** to edit bounds, lengths and flags, then **Apply to draft**. Use the layer definition for new rules and enum lists. The first declaration needs a type. Use the same application identifier in all layers.
+3. **Preview readiness** evaluates the proposed replacement or removal locally. For repository and project changes, check the status of each environment and use **Inspect environment** for details. The current revision stays unchanged until submission and publication. A wider range cannot relax a tighter inherited bound. Conflicting rules prevent saving.
+4. **Failed only** filters to failed rules. Each row shows the effective type, constraints, origin and contributing layers. The failure identifies the responsible layer. Missing optional inputs are counted separately. Actual configuration values and default contents stay out of readiness results. **No schema** means an otherwise deployable snapshot has no applicable rules.
+5. Without **Strict validation**, incomplete work can be saved but cannot deploy. Fix the data in **Configuration** and return to **Schemas**. Enable strict validation in the environment once the checks pass. This also blocks invalid updates from live sources. A secret classification mismatch blocks saves in either mode.
+6. Review the selected scope and submit the change. Use a message without entry names or values if required. Follow pending submissions in **Changes**. To remove a layer, use its trash button, inspect the remaining requirements and confirm removal. If the preview becomes stale, refresh and check again.
+
+See [typed schemas](../../protocol/schemas-v1.md) for accepted types, limits and default handling.
+
+### Deploy a release and check runtime observations
+
+Open **Deployments** as the project owner. Choose the environment and set. The page shows the current schema decision and the release history for that scope. A workload is a service account with a separate key vault. Use synthetic data with matching builds of the CLI, Flutter client and Quarkus service.
+
+1. On the workload host, generate a workload vault and run `scripts/workload.sh key DIR LABEL PUBLIC_FILE`. Transfer only the public file to the owner. Confirm the full pin, Keycloak client ID, subject UUID and target with the operator through an independent authenticated channel. The service account needs the consume scope.
+2. Select **Enroll workload**. Give the target a name and import the public key. Keep the generated target UUID for a new target or supply the existing one for replacement. Enrollment records a local profile. It does not create a Keycloak account or provision hardware trust. **Save profile** writes an encrypted file for this owner device, project, set and environment. Use **Open profile** to restore it after signing in again.
+3. Review the readiness decision. Choose **Publish release**, verify the target and confirm. Every effective entry, including secrets, goes to this workload. Required Agent reports and server trust policy still apply. New publication supersedes the prior release for this target. The lab lifetime is 24 hours.
+4. Save the release UUID and receipt outside the app. **Copy ID and receipt** copies only those identifiers. The app forgets them when the device locks. Provide both to the workload over a trusted channel separate from the bundle. Keep the original receipt to verify observations later.
+5. Choose **Export encrypted bundle** at publication or from **Verify release** on a current release. The file is the signed packet encrypted to the workload. It differs from the reusable owner profile. Append `--bundle FILE` to the workload CLI's `fetch`, `check` or `run` arguments after the instance ID and before any program arguments. The CLI still checks online authorization. Ordinary online retrieval also works without the file.
+6. In **Release history**, select **Verify release**. Supply the original receipt if prompted. Check the target, instance, mode and timestamp. A matching environment covers the checker's managed inputs only. A successful process exit does not establish a match. Missing observations are unavailable. Inactive releases and observations older than five minutes are stale. Reopen to check for new observations.
+7. **Withdraw** stops further retrieval and reporting. Changing the set revision also makes previous releases inactive. Neither action removes already delivered data. Protect exported files even after withdrawal.
+
+[Delivery protocol and trust limits](../../protocol/deployment-v1.md) cover the signed receipt, runtime evidence and limitations.
+
 ### Sharing policy
 
 Choose a concrete environment under **Configuration → Sharing policy**. Use **Apply to** to edit the environment, selected set or individual entry. For a recipient override, use **Recipient access → Manage shares → Sharing policy** beside the set. Each field inherits independently. Entry rules take priority over recipient rules for that set and invitation, then set rules, then the environment. These rules cannot add rights or bypass publication approval.
@@ -105,6 +132,15 @@ Use the connected desktop or web app with the project owner's relationship and d
 5. For redistribution, use **Delegate access** to select a provisioned recipient, verify their device and confirm the rights for this set. Only explicitly delegated shares renew. Pinned snapshots cannot be delegated. Use **Recipient access** for secret review, policy renewal and individual withdrawal.
 6. Monitor the last signed check-in, expiry and mode-specific results. The active page checks every 30 seconds. **Overdue** means the last verified check-in is older than two minutes. A new revision waits for its own check-in. Validation, queued deliveries and rotation progress are independent of connectivity.
 7. **Revoke** removes the specific binding on publication and prevents further work. Review existing shares separately. Stop the process and disable a retired service account on the customer side. Previously disclosed data cannot be recalled.
+
+### Review the project audit trail
+
+1. Select the owner relationship and project, then open **Audit & compliance**. The device reads the project stream in pages and checks the links, revision order and signed retention decisions locally. **Chain verified** means the stream agrees with the reported root. Only a separate witness can confirm an independently observed prefix.
+2. Search **History** by action, event number, UTC date, identifier or commitment. Filter by action and environment. Expand an event to inspect its evidence. **Retention** shows replayed minimum periods and active legal hold counts. Expired events retain commitments and a decision reference.
+3. Use **Witnesses** to compare the project ID, device pin, root and reader assignments with your records. Enroll the witness using the [Agent and owner CLI](../../protocol/audit-v1.md). Refresh after a scan, select **Check witness**, open the Agent's JSONL archive and enter the key pin confirmed separately with the witness operator. A checkpoint older than five minutes remains historical evidence and displays as stale. Events after that checkpoint remain unwitnessed.
+4. **Download evidence** signs the full reviewed stream, including events hidden by filters. Protect this readable file as sensitive metadata. Use **Verify package** with the signing device to compare a saved snapshot with the current project. Supply the original witness pin if the file includes a witness receipt. An auditor can also [verify a package offline](../../protocol/audit-v1.md#verify-an-owner-evidence-package) using public pins.
+
+The connected prototype remembers the last checked head and one witness receipt per project until the device locks. Recheck a retained archive after signing in again. The retention authority must match the selected owner device. A changing cursor, missing page or conflicting checkpoint blocks review. Refresh after concurrent changes and investigate persistent discrepancies against an independent copy.
 
 ### Existing test installation
 

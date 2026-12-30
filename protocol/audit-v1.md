@@ -62,6 +62,21 @@ For a new validation or CI Agent, append the following options to its normal `in
 
 The Agent stores the requirement in its signed local checkpoint. Each subsequent job must match the witnessed set revision and encrypted packet digest. Offline catch-up checks intermediate revisions too. The witness archive must extend the last accepted audit head. Missing, stale, rolled-back or conflicting evidence stops processing before opening the projected inputs or refreshing grants. A new revision may need to wait for the next scan. Keep the witness and Agent clocks synchronized. This gate does not recall previously issued CI grants, deployment releases or still-valid reports.
 
+## Verify an owner evidence package
+
+The Flutter owner dashboard exports the complete reviewed project stream. For an offline audit, obtain the expected project UUID and owner device pin through a separate trusted channel. Confirm the witness pin directly with the witness operator when independent evidence is expected. Build the Agent and device as described above. No login, vault or server connection is required to run either verification command.
+
+```sh
+./scripts/agent.sh audit-package PROJECT snapshot.jsonl OWNER_PIN WITNESS_PIN
+./scripts/agent.sh audit-package PROJECT owner-only.jsonl OWNER_PIN
+```
+
+The first form requires an embedded witness receipt. The second accepts only owner-only packages. Check the returned head, export time, witnessed event count and observation time against the expected coverage and an independently retained checkpoint. Exit code 0 means the supplied snapshot verified. An older valid package can still be replayed. A missing file returns 1 and invalid evidence returns 2.
+
+The first JSONL line contains a canonical `envarin.poc/audit-package-v1` manifest with project, head, export time in Unix seconds, SHA-256 of the exact remaining bytes and the optional witness receipt. The owner device signs the format, manifest and public keys with Ed25519 and ML-DSA-65. Remaining lines are the replayable frames, each terminated by LF. The verifier checks the expected owner pin, both signatures, exact stream digest, retention decisions, project head and any independently pinned receipt including its pulse and prefix. The owner's signature alone gives zero independent coverage. The offline result describes a historical snapshot and makes no freshness decision.
+
+Keep packages under restricted access. They are signed, readable metadata and may preserve information later expired by the service. They exclude configuration payloads and the service's current reader directory. Keep the original Agent archive separately for witness continuity and retention workflows. The connected prototype reads up to 200,000 events and limits each file to 64 MiB including the header.
+
 ## Evidence and boundaries
 
 The service assigns contiguous positions under a project lock in the administration transaction. The first predecessor is `initial`. The [Rust verifier](../crypto/core/src/scenario/audit.rs) rebuilds each SHA-256 link over UTF-8 bytes of `envarin.poc/audit-v1` and fourteen ordered ASCII fields separated by vertical bars. Empty fields and embedded separators are rejected. The fields are project, position, previous link, microsecond timestamp, project-specific actor commitment, action, resource, environment, set, revision, revision parent, revision receipt, source commitment and challenge UUID. Absent IDs and digests use a dash. Unversioned actions use zero. Revision links must also form a contiguous chain in each set. The source commitment covers selected immutable evidence, including the approval threshold and internal minimum on policy events.

@@ -111,14 +111,41 @@ class Workload {
     String action, {
     List<String> command = const [],
     String? leaseFile,
+    String? bundle,
     Future<Connection> Function()? refresh,
   }) async {
     final base = '/v1/releases/$id';
-    final release = await session.request(
-      'GET',
-      base,
-      ticket: await ticket(session, id, receipt, 'fetch'),
-    );
+    Json? packet;
+    if (bundle != null) {
+      final file = File(bundle);
+      const limit = 128 * 1024;
+      if (await FileSystemEntity.type(bundle) != FileSystemEntityType.file ||
+          await file.length() > limit)
+        throw const Rejected();
+      final raw = await file
+          .openRead(0, limit + 1)
+          .transform(utf8.decoder)
+          .join();
+      if (utf8.encode(raw).length > limit) throw const Rejected();
+      packet = jsonDecode(raw) as Json;
+      if (packet['context'][9] != id) throw const Rejected();
+    }
+    final material =
+        await session.request(
+              'GET',
+              packet == null ? base : '$base/contacts',
+              ticket: await ticket(session, id, receipt, 'fetch'),
+            )
+            as Json;
+    if (packet != null && material['receipt'] != receipt)
+      throw const Rejected();
+    final release = packet == null
+        ? material
+        : <String, dynamic>{
+            'packet': packet,
+            'owner': material['owner'],
+            'workload': material['workload'],
+          };
     if (release['packet']['context'][9] != id) throw const Rejected();
     final evidence = {'release': release, 'receipt': receipt};
     final snapshot = await _operation('fetch', evidence);
@@ -211,7 +238,7 @@ class Workload {
 Future<void> workloadCommand(List<String> args) async {
   if (args.length == 1 && args.first == '--help') {
     stdout.writeln(
-      'workload provision DIR LABEL (requires ENVARIN_DEVICE_PROFILE)\nworkload key DIR LABEL PUBLIC_FILE\nworkload fetch|check|run DIR LABEL ISSUER API CLIENT RELEASE RECEIPT INSTANCE [-- /absolute/program args...]\nworkload run-leased DIR LABEL ISSUER API CLIENT RELEASE RECEIPT INSTANCE PROFILE -- /absolute/program args...\nProtected workloads use ENVARIN_DEVICE_PROFILE with ENVARIN_KUBERNETES_TOKEN_FILE and no stdin. Legacy mode reads the device password and then the client secret. Omit the client secret for key or projected tokens.',
+      'workload provision DIR LABEL (requires ENVARIN_DEVICE_PROFILE)\nworkload key DIR LABEL PUBLIC_FILE\nworkload fetch|check|run DIR LABEL ISSUER API CLIENT RELEASE RECEIPT INSTANCE [--bundle FILE] [-- /absolute/program args...]\nworkload run-leased DIR LABEL ISSUER API CLIENT RELEASE RECEIPT INSTANCE PROFILE -- /absolute/program args...\nProtected workloads use ENVARIN_DEVICE_PROFILE with ENVARIN_KUBERNETES_TOKEN_FILE and no stdin. Legacy mode reads the device password and then the client secret. Omit the client secret for key or projected tokens.',
     );
     return;
   }
@@ -237,6 +264,13 @@ Future<void> workloadCommand(List<String> args) async {
       stdout.writeln(await worker.publicKey(args[3]));
       return;
     }
+    String? bundle;
+    if (args.length >= 11 &&
+        args[9] == '--bundle' &&
+        ['fetch', 'run', 'check'].contains(args.first)) {
+      bundle = args[10];
+      args = [...args.take(9), ...args.skip(11)];
+    }
     if (!((args.length == 9 && ['fetch', 'check'].contains(args.first)) ||
         (args.length >= 11 && args.first == 'run' && args[9] == '--') ||
         (args.length >= 12 && args.first == 'run-leased' && args[10] == '--')))
@@ -255,6 +289,7 @@ Future<void> workloadCommand(List<String> args) async {
         args.first,
         command: args.skip(leased ? 11 : 10).toList(),
         leaseFile: leased ? args[9] : null,
+        bundle: bundle,
         refresh: () async {
           session.close();
           return session = await login();

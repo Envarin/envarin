@@ -73,6 +73,14 @@ fn number(s: &str) -> Result<u64> {
 }
 
 impl History {
+    pub(super) fn summary(&self) -> Value {
+        Value::Object(
+            self.policies
+                .iter()
+                .map(|(env, p)| (env.clone(), json!({"days":p.days,"holds":p.holds.len()})))
+                .collect(),
+        )
+    }
     pub(super) fn record(&mut self, frame: &[String; 14], head: &Head) -> Result<()> {
         if frame[5] == "witness-pulse" {
             self.pulses.insert(head.height, head.root.clone());
@@ -98,6 +106,7 @@ impl History {
         Ok(())
     }
 
+    #[cfg(unix)]
     pub(super) fn check_archive(&self, id: &str, receipt: &Receipt, archive: &Scan) -> Result<()> {
         let segment = self
             .segments
@@ -117,6 +126,7 @@ impl History {
         valid(segment.count == rows.len() && segment.manifest == manifest(&rows))
     }
 
+    #[cfg(unix)]
     fn eligible(&self, env: &str, cutoff: u64) -> Vec<&Leaf> {
         self.live
             .iter()
@@ -254,6 +264,7 @@ impl History {
     }
 }
 
+#[cfg(unix)]
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Decision {
@@ -268,6 +279,7 @@ struct Decision {
     pin: Option<String>,
 }
 
+#[cfg(unix)]
 pub(crate) fn authorize(h: &project::Holder, dir: &Path, input: &[u8]) -> Result<Value> {
     let Decision {
         op,

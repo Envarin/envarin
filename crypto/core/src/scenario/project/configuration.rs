@@ -531,6 +531,10 @@ enum Command {
     Ci {
         request: Box<ci::Request>,
     },
+    SchemaView {
+        head: Head,
+        environment: String,
+    },
     Schema {
         head: Head,
         peers: Vec<Head>,
@@ -648,6 +652,15 @@ impl Command {
             } => inventory::inspect(h, &project, heads, environments),
             Self::Agent { request } => request.execute(h),
             Self::Ci { request } => request.execute(h),
+            Self::SchemaView { head, environment } => {
+                ensure(
+                    !environment.is_empty()
+                        && !matches!(environment.as_str(), "base" | "repository" | "project"),
+                )?;
+                let doc = head.open(h)?;
+                doc.validate()?;
+                doc.schema_view(&environment)
+            }
             Self::Schema {
                 head,
                 peers,

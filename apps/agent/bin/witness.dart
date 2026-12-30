@@ -3,6 +3,7 @@ part of 'envarin_agent.dart';
 const witnessUsage =
     '''envarin-agent witness-init DIR LABEL ISSUER API CLIENT PROJECT HEIGHT ROOT [OWNER_PIN]
 envarin-agent witness-once|witness-watch DIR LABEL ISSUER API CLIENT PROJECT [OWNER_PIN]
+envarin-agent audit-package PROJECT PACKAGE OWNER_PIN [WITNESS_PIN]
 envarin-agent audit-verify PROJECT ARCHIVE PIN MAX_AGE_SECONDS [PRIOR_ARCHIVE PRIOR_PIN [EXPIRATION_ID]]''';
 
 Future<Json> witness(List<String> args, String password, String? secret) async {
@@ -93,8 +94,9 @@ Future<Json> witness(List<String> args, String password, String? secret) async {
 }
 
 Future<void> witnessCommand(List<String> args) async {
-  if (args.first == 'audit-verify') {
-    if (![5, 7, 8].contains(args.length)) {
+  final package = args.first == 'audit-package';
+  if (package || args.first == 'audit-verify') {
+    if (!(package ? [4, 5] : [5, 7, 8]).contains(args.length)) {
       stderr.writeln(witnessUsage);
       exitCode = 64;
       return;

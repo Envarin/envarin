@@ -58,10 +58,55 @@ pub(super) fn values(view: &Value) -> Result<BTreeMap<String, String>> {
     Ok(result)
 }
 
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Profile {
+    name: String,
+    target: String,
+    client: String,
+    subject: String,
+    expected: String,
+    key: Contact,
+}
+
+impl Profile {
+    fn check(&self, h: &Holder) -> Result<()> {
+        ensure(
+            !self.name.trim().is_empty()
+                && self.name.len() <= 128
+                && !self.name.chars().any(char::is_control)
+                && !self.client.is_empty()
+                && self.client.len() <= 100
+                && self
+                    .client
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
+                && self.expected == self.key.pin()?
+                && self.expected != pin(h)?,
+        )
+    }
+}
+
 #[derive(Deserialize)]
 #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
 pub(super) enum Deployment {
     Key,
+    Overview {
+        head: Head,
+        environment: String,
+    },
+    Enroll {
+        project: String,
+        set: String,
+        environment: String,
+        profile: Profile,
+    },
+    OpenProfile {
+        project: String,
+        set: String,
+        environment: String,
+        packet: Packet,
+    },
     Fleet {
         fields: Vec<String>,
         inputs: Option<fleet::Inputs>,
@@ -124,6 +169,41 @@ fn mode_valid(mode: &str) -> bool {
 impl Deployment {
     pub(super) fn execute(self, h: &Holder) -> Result<Value> {
         match self {
+            Self::Overview { head, environment } => {
+                ensure(!environment.is_empty() && environment != "base")?;
+                let doc = head.open(h)?;
+                doc.validate()?;
+                let result = doc.readiness(&environment);
+                Ok(json!({"title":doc.title,"ready":result["ready"],"status":result["status"]}))
+            }
+            Self::Enroll {
+                project,
+                set,
+                environment,
+                profile,
+            } => {
+                profile.check(h)?;
+                let packet = Packet::seal(
+                    h,
+                    &h.1.public(),
+                    "workload-profile",
+                    vec![project, set, environment, pin(h)?],
+                    &profile,
+                )?;
+                Ok(json!({"packet":packet}))
+            }
+            Self::OpenProfile {
+                project,
+                set,
+                environment,
+                packet,
+            } => {
+                ensure(packet.context == [project, set, environment, pin(h)?])?;
+                packet.check(&h.0.public(), "workload-profile")?;
+                let profile: Profile = packet.open(h, "workload-profile")?;
+                profile.check(h)?;
+                Ok(json!(profile))
+            }
             Self::Fleet { fields, inputs } => fleet::prepare(h, fields, inputs),
             Self::FleetExport {
                 project,

@@ -33,6 +33,26 @@ final class Account {
     'password': password,
     'root_password': rootPassword,
   });
+  // Large audit streams cross the same bounded bridge in smaller chunks.
+  Json audit(String data, Json request) {
+    if (data.isEmpty || data.length > 64 * 1024 * 1024) {
+      throw const FormatException();
+    }
+    Json send(Json part) => _call({'action': 'audit', 'request': part});
+    const size = 65536;
+    for (var start = 0; start < data.length; start += size) {
+      send({
+        'op': 'append',
+        'reset': start == 0,
+        'chunk': data.substring(
+          start,
+          start + size > data.length ? null : start + size,
+        ),
+      });
+    }
+    return send(request);
+  }
+
   Json project(Json request) =>
       _call({'action': 'project', 'request': request});
   Json config(Json operation, {String? revealEntry}) => _call({

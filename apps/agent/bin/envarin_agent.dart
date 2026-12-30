@@ -224,7 +224,9 @@ Future<void> main(List<String> args) async {
     return;
   }
   if (args.isNotEmpty &&
-      (args.first.startsWith('witness-') || args.first == 'audit-verify')) {
+      (args.first.startsWith('witness-') ||
+          args.first == 'audit-verify' ||
+          args.first == 'audit-package')) {
     try {
       await witnessCommand(args);
     } catch (_) {

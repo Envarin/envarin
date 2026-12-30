@@ -2,15 +2,17 @@
 //! every link, including the prefix already retained outside the service.
 use super::*;
 mod retention;
+pub(super) mod review;
+#[cfg(unix)]
 pub(super) use retention::authorize;
 use sha2::{Digest, Sha256};
+use std::collections::BTreeMap;
+#[cfg(unix)]
 use std::{
-    collections::BTreeMap,
     fs::{self, File, OpenOptions},
     io::{Read, Write},
     os::unix::fs::OpenOptionsExt,
     path::Path,
-    time::{SystemTime, UNIX_EPOCH},
 };
 
 const PROFILE: &str = "envarin.poc/audit-v1";
@@ -19,10 +21,17 @@ const LIMIT: u64 = 64 * 1024 * 1024;
 fn valid(ok: bool) -> Result<()> {
     if ok { Ok(()) } else { Err(Error::Invalid) }
 }
+#[cfg(unix)]
 fn io<T>(r: std::io::Result<T>) -> Result<T> {
     r.map_err(|_| Error::Denied)
 }
+#[cfg(target_arch = "wasm32")]
 fn now() -> Result<u64> {
+    Ok((js_sys::Date::now() / 1000.) as u64)
+}
+#[cfg(not(target_arch = "wasm32"))]
+fn now() -> Result<u64> {
+    use std::time::{SystemTime, UNIX_EPOCH};
     Ok(SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_err(|_| Error::Invalid)?
@@ -64,6 +73,7 @@ struct Receipt {
 }
 
 impl Receipt {
+    #[cfg(unix)]
     fn issue(h: &project::Holder, body: Statement) -> Result<Self> {
         let signing = h.0.public();
         let encryption = h.1.public();
@@ -94,6 +104,7 @@ impl Receipt {
     }
 }
 
+#[cfg_attr(not(unix), allow(dead_code))]
 struct Scan {
     lifecycle: retention::History,
     revisions: BTreeMap<(String, u32), String>,
@@ -217,6 +228,7 @@ fn replay(
     })
 }
 
+#[cfg(unix)]
 fn load(path: &Path) -> Result<Vec<u8>> {
     let info = io(fs::symlink_metadata(path))?;
     valid(info.is_file() && info.len() <= LIMIT)?;
@@ -247,6 +259,7 @@ fn parse(data: &[u8], project: &str, pin: &str) -> Result<(Receipt, Scan)> {
     Ok((receipt, history))
 }
 
+#[cfg(unix)]
 fn save(dir: &Path, path: &Path, receipt: &Receipt, rows: &[u8], replace: bool) -> Result<()> {
     let tmp = dir.join(format!(".audit-{:032x}", u128::from_le_bytes(*random()?)));
     let header = bytes(receipt)?;
@@ -272,6 +285,7 @@ fn save(dir: &Path, path: &Path, receipt: &Receipt, rows: &[u8], replace: bool) 
     result
 }
 
+#[cfg(unix)]
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Request {
@@ -284,6 +298,7 @@ struct Request {
     head: Head,
     pulse: Option<String>,
 }
+#[cfg(unix)]
 pub(super) fn witness(h: &project::Holder, dir: &Path, label: &str, input: &[u8]) -> Result<Value> {
     let Request {
         mut authority,
@@ -354,12 +369,14 @@ pub(super) fn witness(h: &project::Holder, dir: &Path, label: &str, input: &[u8]
     )
 }
 
+#[cfg(unix)]
 fn age(receipt: &Receipt) -> Result<u64> {
     now()?
         .checked_sub(receipt.body.observed)
         .ok_or(Error::Invalid)
 }
 
+#[cfg(unix)]
 fn verify(args: &[String]) -> Result<Value> {
     valid(matches!(args.len(), 4 | 6 | 7))?;
     let (project, file, pin) = (&args[0], &args[1], &args[2]);
@@ -408,8 +425,19 @@ fn verify(args: &[String]) -> Result<Value> {
     )
 }
 
+#[cfg(unix)]
 pub fn verify_command(args: &[String]) -> (Value, i32) {
-    match verify(args) {
+    outcome(verify(args))
+}
+
+#[cfg(unix)]
+pub fn package_command(args: &[String]) -> (Value, i32) {
+    outcome(review::offline(args))
+}
+
+#[cfg(unix)]
+fn outcome(result: Result<Value>) -> (Value, i32) {
+    match result {
         Ok(v) if v["status"] == "verified" => (v, 0),
         Ok(v) => (v, 3),
         Err(Error::Denied) => (json!({"status":"unavailable"}), 1),
@@ -419,6 +447,7 @@ pub fn verify_command(args: &[String]) -> (Value, i32) {
 
 /// Optional independent second view for validation and CI refresh. The path
 /// and key pin are local policy, never selected by a server response.
+#[cfg(unix)]
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Guard {
@@ -428,6 +457,7 @@ pub(crate) struct Guard {
     #[serde(default)]
     previous: Option<Head>,
 }
+#[cfg(unix)]
 impl Guard {
     pub(crate) fn validate(&self, local: &str) -> Result<()> {
         valid(

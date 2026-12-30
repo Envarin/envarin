@@ -1,5 +1,7 @@
+import 'dart:math' show min;
 import 'dart:async';
 import 'dart:convert';
+import 'package:envarin_formats/schema.dart';
 import 'package:file_selector/file_selector.dart';
 import 'package:envarin_crypto/account.dart';
 import 'package:envarin_crypto/distribution.dart';
@@ -17,10 +19,17 @@ import 'forms.dart';
 part 'sharing.dart';
 part 'policy.dart';
 part 'agents.dart';
+part 'audit_dashboard.dart';
+part 'audit_forms.dart';
 part 'agent_forms.dart';
 part 'changes.dart';
 part 'history.dart';
 part 'references.dart';
+part 'schemas.dart';
+part 'deployments.dart';
+part 'deployment_forms.dart';
+part 'schema_editor.dart';
+part 'readiness.dart';
 part 'reference_forms.dart';
 part 'dependency_graph.dart';
 part 'comparison.dart';
@@ -30,18 +39,29 @@ enum PageId {
   identities('Relationships', LucideIcons.contact),
   projects('Projects', LucideIcons.box),
   config('Configuration', LucideIcons.slidersHorizontal),
+  deployments('Deployments', LucideIcons.rocket),
+  schemas('Schemas', LucideIcons.listChecks),
   references('References', LucideIcons.network),
   history('History', LucideIcons.history),
   changes('Changes', LucideIcons.gitPullRequest),
   reviews('Review inbox', LucideIcons.inbox),
+  audit('Audit & compliance', LucideIcons.shieldCheck),
   agents('Agents', LucideIcons.server),
   sharing('Recipient access', LucideIcons.share2),
   devices('Devices', LucideIcons.laptop),
   members('Members', LucideIcons.users);
 
   const PageId(this.title, this.icon);
-  bool get needsProject =>
-      const {config, references, history, agents, changes}.contains(this);
+  bool get needsProject => const {
+    config,
+    audit,
+    schemas,
+    deployments,
+    references,
+    history,
+    agents,
+    changes,
+  }.contains(this);
   final String title;
   final IconData icon;
 }
@@ -68,8 +88,12 @@ class _ConnectedState extends State<ConnectedScreen>
   bool busy = false;
   Timer? expiry, mask, agentTimer;
   Json? roster, changeRules;
+  AuditSnapshot? auditSnapshot;
   RevisionHistory? revisions;
   ReferenceGraph? graph;
+  List<Json> releases = [];
+  Json? schema;
+  int? schemaVersion;
   RevisionSide? leftSide, rightSide;
   Json? comparison;
   int historyLimit = 12;
@@ -85,6 +109,7 @@ class _ConnectedState extends State<ConnectedScreen>
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     agentTimer = Timer.periodic(const Duration(seconds: 30), (_) {
+      if (page == PageId.audit && mounted && !busy) setState(() {});
       if (page == PageId.agents &&
           env != 'base' &&
           session != null &&
@@ -129,8 +154,12 @@ class _ConnectedState extends State<ConnectedScreen>
   }
 
   void clear() {
+    auditSnapshot = null;
     hide();
     graph = null;
+    releases = [];
+    schema = null;
+    schemaVersion = null;
     revisions = null;
     leftSide = rightSide = null;
     comparison = null;
@@ -214,12 +243,16 @@ class _ConnectedState extends State<ConnectedScreen>
           'Revision verification failed. Check the original device and history before continuing.',
         465 =>
           'The current references or rules prevent this rollback. Check the source sets and try again.',
+        409 when page == PageId.audit =>
+          'Audit history changed during review. Refresh to check the latest snapshot.',
         409 when page == PageId.history =>
           'The configuration or its dependencies changed. Refresh History and preview the rollback again.',
         463 =>
           'The change summary does not match the signed evidence. No action was taken.',
         409 when page == PageId.changes || page == PageId.reviews =>
           'The change or approval requirements have moved. Refresh and check the current status before retrying.',
+        409 when page == PageId.deployments =>
+          'The revision, release or required Agent status changed. Refresh Deployments before retrying.',
         409 when readingShare =>
           'This share has changed. Refresh Recipient access and check the latest revision.',
         409 =>
@@ -228,6 +261,21 @@ class _ConnectedState extends State<ConnectedScreen>
           'Could not change this binding. Check the key pin, duplicate service accounts, mode and rotation policy.',
         460 =>
           'Device verification failed. Check the original code and the selected relationship. No access was granted.',
+        422 when e is Failure && e.policy?['issues'] != null => schemaFailure(
+          e,
+          environmentNames,
+          sets,
+        ),
+        468 =>
+          'The workload profile or signed release could not be verified. Check the owner device, scope, key and receipt.',
+        469 =>
+          'Publication blocked. Check the workload key, schema readiness and required Agent reports.',
+        471 =>
+          'Audit verification failed. Check the project, owner device, witness pin and history for missing or altered evidence.',
+        470 =>
+          'Release verification failed. Refresh history and check the original receipt before retrying.',
+        467 =>
+          'Could not prepare this schema. Check its format and the encrypted set size.',
         422 =>
           'Validation blocked this revision. Check the configuration rules.',
         428 =>
@@ -282,6 +330,10 @@ class _ConnectedState extends State<ConnectedScreen>
         rows = await ws.members();
       case PageId.reviews:
         await loadInbox();
+      case PageId.audit:
+        await loadAudit();
+      case PageId.deployments:
+      case PageId.schemas:
       case PageId.references:
       case PageId.history:
       case PageId.changes:
@@ -296,6 +348,9 @@ class _ConnectedState extends State<ConnectedScreen>
     final previous = set ?? doc?['set'];
     final target = environment ?? env;
     graph = null;
+    releases = [];
+    schema = null;
+    schemaVersion = null;
     revisions = null;
     leftSide = rightSide = null;
     comparison = null;
@@ -334,6 +389,38 @@ class _ConnectedState extends State<ConnectedScreen>
       graph = linked;
       return;
     }
+    final checking = page == PageId.schemas || page == PageId.deployments;
+    if (checking && env == 'base') {
+      // No deployment scope yet. Keep the selection without opening any values.
+      doc = head;
+      return;
+    }
+    if (checking) {
+      final projectView = page == PageId.deployments
+          ? ws.deploymentOverview
+          : ws.schemaView;
+      final result = projectView(head, env);
+      final peers = {
+        for (final h in await ws.peers(selected['id'])) h['set']: h,
+      };
+      for (final s in sets) {
+        final h = s == selected ? head : peers[s['id']];
+        if (h == null || h['project'] != pid || h['revision'] != s['head'])
+          throw const Failure(409);
+        s['title'] = s == selected
+            ? result['title']
+            : projectView(h, env)['title'];
+      }
+      if (page == PageId.deployments) {
+        releases = await ws.releases(head['set'], env);
+        await ws.head(pid, head['set'], revision: head['revision']);
+      }
+      if (!mounted || session == null) return;
+      doc = head;
+      schema = result;
+      schemaVersion = head['revision'];
+      return;
+    }
     final data = ws.view(head, env);
     selected['title'] = data['title'];
     if (sets.length > 1) {
@@ -360,7 +447,11 @@ class _ConnectedState extends State<ConnectedScreen>
     }
   }
 
-  Future<void> refresh() => page.needsProject ? loadConfig() : load(page);
+  Future<void> refresh() => page == PageId.audit
+      ? loadAudit()
+      : page.needsProject
+      ? loadConfig()
+      : load(page);
   String get scope => env == 'base'
       ? 'Base configuration'
       : envs.firstWhere((e) => e['id'] == env)['name'];
@@ -733,6 +824,12 @@ class _ConnectedState extends State<ConnectedScreen>
                                 ...sharing()
                               else if (page == PageId.reviews)
                                 ...reviewInbox()
+                              else if (page == PageId.audit)
+                                ...auditPage()
+                              else if (page == PageId.deployments)
+                                ...deploymentsPage()
+                              else if (page == PageId.schemas)
+                                ...schemasPage()
                               else if (page == PageId.references)
                                 ...referencesPage()
                               else if (page == PageId.history)

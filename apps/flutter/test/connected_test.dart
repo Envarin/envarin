@@ -1,5 +1,6 @@
 import 'dart:convert';
 import 'dart:typed_data';
+import 'package:envarin_formats/schema.dart';
 import 'package:file_selector/file_selector.dart';
 import 'package:envarin_crypto/account.dart';
 import 'package:envarin_crypto/distribution.dart';
@@ -23,6 +24,424 @@ void main() {
     sha256.convert(utf8.encode(jsonEncode([signing, bytes(1216)]))).bytes,
   );
   const testSet = '5a3f0590-ba32-4251-95ba-f21890ba1334';
+  testWidgets(
+    'audit separates reader status, expired fields and witness coverage',
+    (tester) async {
+      final now = DateTime.fromMillisecondsSinceEpoch(1700000000000);
+      expect(witnessAge(1699999700, now), 'Recent checkpoint');
+      expect(witnessAge(1699999699, now), 'Stale checkpoint');
+      expect(witnessAge(1700000001, now), 'Clock mismatch');
+      final events = [
+        for (int i = 1; i <= 12; i++)
+          AuditEvent(i, [
+            'expired',
+            subject,
+            '$i',
+            'abc',
+            '1699999000000000',
+            testSet,
+            'def',
+            subject,
+          ]),
+        AuditEvent(13, [
+          subject,
+          '13',
+          'abc',
+          '1700000000000000',
+          'abc',
+          'witness-pulse',
+          subject,
+          '-',
+          '-',
+          '0',
+          '-',
+          '-',
+          'def',
+          testSet,
+        ]),
+      ];
+      expect(events.first.details.containsKey('Actor commitment'), isFalse);
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: theme(),
+          home: Scaffold(
+            body: ListView(
+              children: [
+                AuditDashboard(
+                  project: 'DoctorBox',
+                  events: events,
+                  readers: [
+                    {
+                      'client_id': 'observer',
+                      'id': subject,
+                      'expires': '2025-01-01T00:00:00Z',
+                    },
+                  ],
+                  environments: const {testSet: 'Staging'},
+                  report: {
+                    'project': subject,
+                    'owner': pin,
+                    'head': {'root': 'abc'},
+                    'observed': 1700000000,
+                    'expired': 12,
+                    'policies': {
+                      testSet: {'days': 60, 'holds': 2},
+                    },
+                  },
+                  now: now,
+                  witness: () {},
+                  verify: () {},
+                  save: () {},
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+      expect(find.text('No witness evidence'), findsOneWidget);
+      expect(find.text('0 of 13 events witnessed'), findsOneWidget);
+      expect(find.text('Witness pulse'), findsOneWidget);
+      await tester.enterText(find.byType(TextFormField), 'staging');
+      await tester.pumpAndSettle();
+      expect(find.text('Witness pulse'), findsNothing);
+      expect(find.text('Expired event'), findsWidgets);
+      await tester.tap(find.text('Witnesses'));
+      await tester.pumpAndSettle();
+      expect(find.text('Authorized'), findsOneWidget);
+      expect(find.text('No archive checked in this session'), findsOneWidget);
+      await tester.tap(find.text('Retention'));
+      await tester.pumpAndSettle();
+      expect(find.text('60 days  ·  2 holds'), findsOneWidget);
+    },
+  );
+
+  test(
+    'workload observations distinguish drift, age, withdrawal and job exits',
+    () {
+      final now = DateTime.fromMillisecondsSinceEpoch(1700000000000);
+      const report = {
+        'mode': 'environment',
+        'observed': '1700000000',
+        'success': true,
+      };
+      expect(observationStatus(report, true, now), 'Match');
+      expect(
+        observationStatus({...report, 'success': false}, true, now),
+        'Mismatch',
+      );
+      expect(
+        observationStatus({...report, 'mode': 'exit'}, true, now),
+        'Job succeeded',
+      );
+      expect(observationStatus(report, false, now), 'Stale');
+      expect(
+        observationStatus(report, true, now.add(const Duration(seconds: 301))),
+        'Stale',
+      );
+      expect(
+        observationStatus(
+          report,
+          true,
+          now.subtract(const Duration(seconds: 6)),
+        ),
+        'Stale',
+      );
+      expect(validReceipt(pin), isTrue);
+      expect(validReceipt('incorrect'), isFalse);
+    },
+  );
+  testWidgets('inactive evidence stays readable with no export action', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(390, 900);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetDevicePixelRatio);
+    addTearDown(tester.view.resetPhysicalSize);
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: theme(),
+        home: Scaffold(
+          body: EvidenceDialog(
+            scope: 'API / Production',
+            data: {
+              'id': testSet,
+              'receipt': pin,
+              'pin': pin,
+              'target': subject,
+              'subject': subject,
+              'revision': '4',
+              'client': 'lab-deployer',
+              'current': false,
+              'expires': '2033-01-01 11:00:00+00',
+              'observations': [
+                {
+                  'mode': 'environment',
+                  'observed': '1700000000',
+                  'success': true,
+                  'instance': subject,
+                },
+              ],
+            },
+          ),
+        ),
+      ),
+    );
+    expect(find.text('Stale'), findsOneWidget);
+    expect(find.text('Match'), findsNothing);
+    expect(find.text('Export encrypted bundle'), findsNothing);
+    await tester.pumpWidget(const SizedBox());
+  });
+  testWidgets('workload enrollment requires an independently matching pin', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(900, 1100);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetDevicePixelRatio);
+    addTearDown(tester.view.resetPhysicalSize);
+    Json? result;
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: theme(),
+        home: Scaffold(
+          body: Builder(
+            builder: (ctx) => TextButton(
+              onPressed: () async {
+                result = await showDialog<Json>(
+                  context: ctx,
+                  builder: (_) => WorkloadDialog(
+                    scope: 'API / Production',
+                    pick: () async => XFile.fromData(
+                      Uint8List.fromList(utf8.encode(key)),
+                      name: 'runner.public',
+                    ),
+                  ),
+                );
+              },
+              child: const Text('Open workload'),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.tap(find.text('Open workload'));
+    await tester.pumpAndSettle();
+    final fields = find.byType(TextFormField);
+    await tester.enterText(fields.at(0), 'Worker');
+    await tester.enterText(fields.at(2), 'lab-deployer');
+    await tester.enterText(fields.at(3), subject);
+    await tester.enterText(fields.at(4), bytes(32));
+    await tester.tap(find.text('Workload public key'));
+    await tester.pump();
+    for (
+      var i = 0;
+      i < 50 && find.text('runner.public').evaluate().isEmpty;
+      i++
+    ) {
+      await tester.runAsync(
+        () => Future<void>.delayed(const Duration(milliseconds: 10)),
+      );
+      await tester.pump();
+    }
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Enroll'));
+    await tester.pumpAndSettle();
+    expect(result, isNull);
+    expect(find.textContaining('do not match'), findsOneWidget);
+    await tester.enterText(fields.at(4), pin);
+    await tester.tap(find.text('Enroll'));
+    await tester.pumpAndSettle();
+    expect(result?['principal']['expected'], pin);
+    expect(id(result?['target']), isNotEmpty);
+  });
+  const pool = <String, dynamic>{
+    'name': 'POOL',
+    'type': 'integer',
+    'minimum': '1',
+    'maximum': '50',
+    'origin': 'override',
+    'secret': false,
+    'required': true,
+    'hasDefault': false,
+    'nonBlank': false,
+    'minLength': 0,
+    'minUtf16Length': 0,
+    'sources': {'type': 'repository', 'maximum': 'environment'},
+  };
+  final schema = <String, dynamic>{
+    'title': 'API',
+    'application': 'payments-api',
+    'strict': false,
+    'status': 'blocked',
+    'rules': [
+      pool,
+      {...pool, 'name': 'TIMEOUT', 'origin': 'default'},
+    ],
+    'issues': [
+      {'rule': 1, 'code': 'maximum', 'layer': 'environment'},
+    ],
+    'contracts': {},
+    'layers': {},
+  };
+  test(
+    'schema parsing rejects duplicate keys, aliases and unbounded input',
+    () {
+      for (final value in [
+        'SECRET: a\nSECRET: b',
+        'SECRET: &a [*a]',
+        'SECRET: [',
+        'a' * 32769,
+      ]) {
+        expect(
+          () => parseSchema(value),
+          throwsA(
+            isA<FormatException>().having(
+              (e) => e.toString(),
+              'diagnostics',
+              isNot(contains('SECRET')),
+            ),
+          ),
+        );
+      }
+      expect(
+        parseSchema(
+          'variables: {A: {minimum: -1}}',
+        )['variables']['A']['minimum'],
+        '-1',
+      );
+    },
+  );
+  testWidgets(
+    'readiness shows the responsible layer and filters to failing rules',
+    (tester) async {
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: theme(),
+          home: Scaffold(
+            body: SingleChildScrollView(
+              child: SizedBox(
+                width: 360,
+                child: ReadinessPanel(report: schema),
+              ),
+            ),
+          ),
+        ),
+      );
+      expect(find.text('Blocked'), findsOneWidget);
+      expect(find.textContaining('Environment · Rule 1'), findsOneWidget);
+      expect(find.text('TIMEOUT'), findsOneWidget);
+      await tester.tap(find.text('Failed only'));
+      await tester.pumpAndSettle();
+      expect(find.text('POOL'), findsOneWidget);
+      expect(find.text('TIMEOUT'), findsNothing);
+    },
+  );
+  testWidgets('schema file preview refuses unrelated input without echoing it', (
+    tester,
+  ) async {
+    String content = 'PRIVATE_KEY: wrong-file';
+    Json? candidate;
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: theme(),
+        home: Scaffold(
+          body: SchemaEditor(
+            layer: 'repository',
+            remove: false,
+            active: schema,
+            environment: subject,
+            environments: const {subject: 'Production'},
+            pick: () async => XFile.fromData(
+              Uint8List.fromList(utf8.encode(content)),
+              name: 'fixture.yaml',
+            ),
+            prepare: (contract) async {
+              candidate = contract;
+              throw const Failure(467);
+            },
+          ),
+        ),
+      ),
+    );
+    Future<void> tap(String title) async {
+      await tester.tap(find.text(title));
+      // Blob reads in Chrome finish outside the test binding's fake clock.
+      await tester.pump();
+      for (
+        var i = 0;
+        i < 50 && find.byType(LinearProgressIndicator).evaluate().isNotEmpty;
+        i++
+      ) {
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 10)),
+        );
+        await tester.pump();
+      }
+      await tester.pumpAndSettle();
+    }
+
+    await tap('Load file');
+    expect(find.textContaining('wrong-file'), findsNothing);
+    expect(find.textContaining('32 KiB'), findsOneWidget);
+    content =
+        'schemaVersion: 1\napplication: fixture\nvariables: {PORT: {type: port}}';
+    await tap('Load file');
+    await tap('Preview readiness');
+    expect(candidate?['variables']['PORT']['type'], 'port');
+    expect(find.text('Submit change'), findsNothing);
+  });
+  testWidgets(
+    'constraint editor applies a bound and strict flag before preview',
+    (tester) async {
+      tester.view.physicalSize = const Size(920, 1050);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetDevicePixelRatio);
+      addTearDown(tester.view.resetPhysicalSize);
+      Json? candidate;
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: theme(),
+          home: Scaffold(
+            body: SchemaEditor(
+              layer: 'environment',
+              remove: false,
+              active: schema,
+              environment: subject,
+              environments: const {subject: 'Production'},
+              prepare: (contract) async {
+                candidate = contract;
+                throw const Failure(422, {
+                  'environment': subject,
+                  'issues': [
+                    {'rule': 1, 'code': 'empty-range', 'layer': 'environment'},
+                  ],
+                });
+              },
+            ),
+          ),
+        ),
+      );
+      Future<void> tap(String title) async {
+        await tester.tap(find.text(title).last);
+        await tester.pumpAndSettle();
+      }
+
+      await tap('Adjust rule');
+      await tester.enterText(
+        find.widgetWithText(TextFormField, 'Maximum'),
+        '40',
+      );
+      await tap('Apply to draft');
+      await tap('Strict validation');
+      await tap('Preview readiness');
+      expect(candidate?['strict'], true);
+      expect(candidate?['variables']['POOL']['maximum'], '40');
+      expect(
+        find.textContaining('numeric ranges do not overlap'),
+        findsOneWidget,
+      );
+      expect(find.text('Submit change'), findsNothing);
+    },
+  );
   testWidgets('graph separates live paths, pins and disconnected sets', (
     tester,
   ) async {
@@ -1026,6 +1445,65 @@ void main() {
       )['proof']['certificate'],
       isNull,
     );
+    // The portable verifier uses the same canonical stream as the Agent.
+    final frame = [
+      project,
+      '1',
+      'initial',
+      '1700000000000000',
+      'a' * 64,
+      'project-created',
+      project,
+      '-',
+      '-',
+      '0',
+      '-',
+      '-',
+      'b' * 64,
+      '-',
+    ];
+    final frames = '${jsonEncode(frame)}\n';
+    final auditHead = {
+      'height': 1,
+      'root': sha256
+          .convert(utf8.encode('envarin.poc/audit-v1|${frame.join("|")}'))
+          .toString(),
+    };
+    final auditRequest = <String, dynamic>{
+      'op': 'inspect',
+      'project': project,
+      'head': auditHead,
+      'export': true,
+    };
+    final signedHeader = reopened.audit(frames, auditRequest)['header'];
+    final evidence = '$signedHeader\n$frames';
+    final openEvidence = <String, dynamic>{'op': 'open', 'project': project};
+    expect(reopened.audit(evidence, openEvidence)['head'], auditHead);
+    expect(
+      () => reopened.audit(
+        evidence.replaceFirst('project-created', 'project-renamed'),
+        openEvidence,
+      ),
+      throwsStateError,
+    );
+    expect(
+      () => reopened.audit(evidence, {...openEvidence, 'project': subject}),
+      throwsStateError,
+    );
+    expect(
+      () => reopened.audit(frames, {
+        ...auditRequest,
+        'previous': {'height': 2, 'root': 'f' * 64},
+      }),
+      throwsStateError,
+    );
+    expect(
+      () => reopened.audit(frames, {
+        ...auditRequest,
+        'previous': {'height': 1, 'root': 'e' * 64},
+      }),
+      throwsStateError,
+    );
     Json head(dynamic packet, int rev) => {
       'packet': packet,
       'revision': rev,
@@ -1250,6 +1728,78 @@ void main() {
       },
     });
     final linked = {...head(link['updates'][testSet], 2), 'set': testSet};
+    Json deployment(String action, Json body) => reopened.config({
+      'type': 'deploy',
+      'request': {'action': action, ...body},
+    });
+    final scope = {'project': project, 'set': set, 'environment': relation};
+    final profile = deployment('enroll', {
+      ...scope,
+      'profile': {
+        'name': 'Private runner',
+        'target': subject,
+        ...agentPrincipal('fixture', subject, pin, key),
+      },
+    });
+    expect(jsonEncode(profile), isNot(contains('Private runner')));
+    expect(
+      deployment('open_profile', {...scope, ...profile})['name'],
+      'Private runner',
+    );
+    expect(
+      () => deployment('open_profile', {
+        ...scope,
+        ...profile,
+        'environment': subject,
+      }),
+      throwsStateError,
+    );
+    final input = {'head': source, 'environment': relation};
+    expect(
+      deployment('overview', input).keys,
+      unorderedEquals(['ready', 'status', 'title']),
+    );
+    expect(() => deployment('snapshot', input), throwsStateError);
+    expect(() => deployment('key', {}), throwsStateError);
+    final typed = reopened.config({
+      'type': 'schema',
+      'head': linked,
+      'peers': [source],
+      'layer': 'repository',
+      'contract': {
+        'schemaVersion': 1,
+        'application': 'worker',
+        'variables': {
+          'LOG': {'type': 'string', 'default': 'private-fallback'},
+          'UP_TEST_MARKER': {
+            'type': 'string',
+            'secret': true,
+            'required': true,
+            'minLength': 30,
+          },
+        },
+      },
+    });
+    final snapshot = {...head(typed['updates'][testSet], 3), 'set': testSet};
+    final query = {
+      'type': 'schema_view',
+      'head': snapshot,
+      'environment': relation,
+    };
+    final validation = reopened.config(query);
+    expect(validation['rules'].first['origin'], 'default');
+    expect(validation['rules'].last['origin'], 'reference');
+    expect(validation['issues'].single['code'], 'minLength');
+    expect(validation['issues'].single['rule'], 2);
+    expect(jsonEncode(validation), isNot(contains('synthetic-value')));
+    expect(jsonEncode(validation), isNot(contains('private-fallback')));
+    expect(
+      () => reopened.config(query, revealEntry: subject),
+      throwsStateError,
+    );
+    final publicReport = reopened.config({...query, 'type': 'readiness'});
+    expect(jsonEncode(publicReport), isNot(contains('UP_TEST_MARKER')));
+    expect(publicReport['ready'], false);
     final inspect = {
       'type': 'reference_graph',
       'head': linked,

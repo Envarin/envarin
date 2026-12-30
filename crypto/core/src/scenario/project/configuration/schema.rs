@@ -1,5 +1,5 @@
 //! Schema files, names, constraints and their revisions stay in the owner document.
-//! Only stable issue codes, layer names and one-based rule positions leave this module.
+//! Public reports use opaque rule positions. Only the authenticated owner view names rules.
 use super::*;
 use std::collections::BTreeSet;
 
@@ -21,7 +21,7 @@ struct Contract {
     variables: BTreeMap<String, Rule>,
 }
 
-#[derive(Deserialize, Clone, Copy, PartialEq, Eq)]
+#[derive(Deserialize, Serialize, Clone, Copy, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
 enum Type {
     String,
@@ -368,6 +368,67 @@ impl Document {
         assess_rows(&self.schemas, env, rows)
     }
 
+    // Owner-only projection for local editing. Never attach this to a release,
+    // a CI report or a signed batch. Keep defaults and entry values in Rust.
+    pub(super) fn schema_view(&self, env: &str) -> Result<Value> {
+        let view = self.view(env, None);
+        let rows = view["entries"].as_array().ok_or(Error::Invalid)?;
+        let (mut report, defaults) = assess_rows(&self.schemas, env, rows);
+        let policy = Policy::compile(&self.schemas, env).map_err(|_| Error::Invalid)?;
+        let mut rules = Vec::new();
+        for (name, rule) in &policy.rules {
+            let origin = if defaults.iter().any(|r| r["name"] == *name) {
+                "default"
+            } else {
+                rows.iter()
+                    .find(|r| r["name"] == *name && r["value"].is_string())
+                    .and_then(|r| r["origin"].as_str())
+                    .unwrap_or("absent")
+            };
+            rules.push(json!({"name":name, "type":rule.kind, "origin":origin,
+                "required":rule.required,"secret":rule.secret, "nonBlank":rule.non_blank,
+                "minimum":rule.min.map(|n|n.to_string()),"maximum":rule.max.map(|n|n.to_string()),
+                "minLength":rule.scalars.min,"maxLength":rule.scalars.max,
+                "minUtf16Length":rule.utf16.min,"maxUtf16Length":rule.utf16.max,
+                "options":rule.choices.as_ref().map(BTreeSet::len),
+                "hasDefault":rule.default.is_some(),"sources":rule.sources}));
+        }
+        let mut contracts = BTreeMap::new();
+        for (key, layer) in [
+            ("repository", "repository"),
+            ("project", "project"),
+            (env, "environment"),
+        ] {
+            if let Some(installed) = self.schemas.get(key) {
+                let mut contract = installed.contract.clone();
+                for rule in contract["variables"]
+                    .as_object_mut()
+                    .ok_or(Error::Invalid)?
+                    .values_mut()
+                {
+                    let fields = rule.as_object_mut().ok_or(Error::Invalid)?;
+                    fields.remove("default");
+                    if layer == "repository" {
+                        fields.remove("values");
+                    }
+                    for attr in ["minimum", "maximum"] {
+                        if let Some(v) = fields.get_mut(attr)
+                            && v.is_number()
+                        {
+                            *v = json!(v.to_string());
+                        }
+                    }
+                }
+                contracts.insert(layer, contract);
+            }
+        }
+        report["rules"] = json!(rules);
+        report["application"] = json!(policy.application);
+        report["contracts"] = json!(contracts);
+        report["title"] = json!(self.title);
+        Ok(report)
+    }
+
     pub(super) fn ready_view(&self, env: &str) -> Result<(Value, String)> {
         let (report, defaults) = self.assess(env);
         ensure(report["ready"] == true)?;
@@ -391,7 +452,7 @@ impl Document {
             return None;
         }
         for env in environments {
-            let result = self.readiness(env);
+            let mut result = self.readiness(env);
             if result.get("layers").is_none()
                 || result["strict"] == true && result["ready"] != true
                 || result["issues"]
@@ -399,6 +460,7 @@ impl Document {
                     .iter()
                     .any(|e| e["code"] == "secret")
             {
+                result["environment"] = json!(env);
                 return Some(result);
             }
         }
@@ -632,6 +694,26 @@ mod tests {
             },
         );
     }
+    #[test]
+    fn owner_rules_are_ordered_like_issues_and_never_include_inputs_or_defaults() -> Result<()> {
+        let mut d = doc(json!({"type":"string","default":"hidden-fallback"}));
+        install(&mut d, "project", json!({"minLength":8}));
+        install(&mut d, "prod", json!({"minLength":10,"required":true}));
+        set(&mut d, Kind::Config, "hidden");
+        let view = d.schema_view("prod")?;
+        assert_eq!(view["rules"][0]["minLength"], 10);
+        assert_eq!(view["rules"][0]["sources"]["minLength"], "environment");
+        assert_eq!(view["issues"][0], issue("environment", 1, "minLength"));
+        assert!(!view.to_string().contains("hidden"));
+        assert!(!d.readiness("prod").to_string().contains("PRIVATE_KEY"));
+        d.entries.clear();
+        let other = d.schema_view("test")?;
+        assert_eq!(other["rules"][0]["origin"], "default");
+        assert!(other["contracts"].get("environment").is_none());
+        assert!(!other.to_string().contains("hidden"));
+        Ok(())
+    }
+
     #[test]
     fn typed_values_and_opaque_errors() {
         for (rule, good, bad) in [

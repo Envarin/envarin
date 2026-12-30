@@ -422,6 +422,7 @@ Future<void> exerciseAgent(
   Json active,
   String code,
 ) async {
+  await exerciseDeployments(owner, recipient, project, env);
   stdout.writeln('AGENT');
   final key = jsonDecode(stdin.readLineSync()!);
   final principal = agentPrincipal(
@@ -576,6 +577,7 @@ Future<void> exerciseAgent(
   );
   await owner.configureChanges(env, 'immediate');
   await exerciseReferences(owner, recipient, project, env, reviewer, code);
+  await exerciseSchemas(owner, recipient, project, env, reviewer, code);
   final first = await current();
   final added = await owner.enrollAgent(
     first,
@@ -666,6 +668,103 @@ Future<void> exerciseAgent(
   await denied(recipient.readShared(active, grant), 409);
   stdout.writeln('REVOKED');
   check(stdin.readLineSync() == 'STOPPED');
+  await exerciseAudit(owner, recipient, project);
+}
+
+Future<void> exerciseAudit(
+  ConnectedWorkspace owner,
+  ConnectedWorkspace recipient,
+  String project,
+) async {
+  final base = '/v1/audit/$project';
+  await denied(
+    recipient.api.request(
+      'GET',
+      '$base/history/0/0',
+      relationship: recipient.relationship,
+    ),
+    403,
+  );
+  await denied(
+    owner.api.request(
+      'GET',
+      '$base/events/0/0',
+      relationship: owner.relationship,
+    ),
+    403,
+  );
+  final grant = await owner.api.request(
+    'POST',
+    '$base/readers',
+    relationship: owner.relationship,
+    data: {
+      'client': 'lab-witness',
+      'subject': '00000000-0000-4000-8000-000000000008',
+    },
+  );
+  final initial = await owner.auditHistory(project);
+  check(
+    initial.events.length > 32 &&
+        initial.witness == null &&
+        initial.readers.single['id'] == grant['reader'],
+  );
+  final snapshot = owner.exportAudit(initial);
+  stdout.writeln(jsonEncode({'project': project, 'head': grant['anchor']}));
+  final response = jsonDecode(stdin.readLineSync()!);
+  final archive = await File(response['path']).readAsString();
+  final pin = response['pin'] as String;
+  final fresh = await owner.auditHistory(project);
+  check(fresh.events.last.action == 'witness-pulse');
+  await denied(
+    Future.sync(
+      () => owner.attachWitness(
+        fresh,
+        archive,
+        base64.encode(List.filled(32, 0)),
+      ),
+    ),
+    471,
+  );
+  final witnessed = owner.attachWitness(fresh, archive, pin);
+  check(witnessed.witness!['height'] == fresh.events.length);
+  check(owner.verifyPackage(witnessed, snapshot, null)['witness'] == null);
+  final package = owner.exportAudit(witnessed);
+  final local = File(response['package']);
+  await local.create(exclusive: true);
+  await local.writeAsString(package);
+  stdout.writeln(witnessed.report['owner']);
+  check(
+    !package.contains('FLUTTER_PRIVATE_MARKER') &&
+        !package.contains('AGENT_TIMEOUT'),
+  );
+  await denied(
+    Future.sync(() => owner.verifyPackage(witnessed, package, null)),
+    471,
+  );
+  await denied(
+    Future.sync(
+      () => owner.verifyPackage(
+        witnessed,
+        package.replaceFirst('witness-pulse', 'witness-change'),
+        pin,
+      ),
+    ),
+    471,
+  );
+  await owner.api.request(
+    'DELETE',
+    '$base/readers/${grant["reader"]}',
+    relationship: owner.relationship,
+  );
+  final finalState = await owner.auditHistory(project);
+  check(
+    finalState.readers.isEmpty &&
+        finalState.witness!['height'] < finalState.events.length,
+  );
+  check(
+    owner.verifyPackage(finalState, package, pin)['witness']['reader'] ==
+        grant['reader'],
+  );
 }
 
 Future<void> exerciseReferences(
@@ -828,4 +927,215 @@ Future<void> exerciseReferences(
   final item = (await owner.changes(frozen)).first;
   await owner.decideChange(await owner.inspectChange(project, item), 'publish');
   check((await rows(frozen)).isEmpty);
+}
+
+Future<void> exerciseSchemas(
+  ConnectedWorkspace owner,
+  ConnectedWorkspace recipient,
+  String project,
+  String env,
+  Json reviewer,
+  String code,
+) async {
+  final set = await owner.createSet(project, 'Typed API');
+  final other = await owner.createEnvironment(project, 'Schema test');
+  Future<Json> current() => owner.head(project, set);
+  Future<Json> status() async => owner.schemaView(await current(), env);
+  Future<SchemaPlan> prepare(
+    String layer,
+    Json? rules, {
+    bool strict = false,
+  }) async => owner.prepareSchema(
+    await current(),
+    env,
+    layer,
+    rules == null
+        ? null
+        : {
+            'schemaVersion': 1,
+            'application': 'typed-api',
+            'variables': rules,
+            if (strict) 'strict': true,
+          },
+    [env, other],
+  );
+  await owner.edit(await current(), {
+    'action': 'add',
+    'kind': 'config',
+    'environment': env,
+    'name': 'POOL',
+    'value': '51',
+  }, '');
+  check((await status())['status'] == 'unconfigured');
+  final repo = await prepare('repository', {
+    'POOL': {'type': 'integer', 'required': true, 'minimum': 1, 'maximum': 200},
+    'LOG': {'type': 'string', 'default': 'private-fallback'},
+  });
+  check(
+    repo.statuses[other] == 'blocked' &&
+        owner.inspectSchemaPlan(repo, other)['issues'].single['code'] ==
+            'required' &&
+        repo.statuses[env] == 'validated' &&
+        !jsonEncode(repo.report).contains('private-fallback') &&
+        (await current())['revision'] == 2,
+  );
+  await owner.submitPrepared(repo.update, 'Install repository rules');
+  final projectPlan = await prepare('project', {
+    'POOL': {'maximum': 100},
+  });
+  await owner.submitPrepared(projectPlan.update, 'Limit pool');
+  await denied(
+    prepare('environment', {
+      'POOL': {'minimum': 101},
+    }),
+    422,
+  );
+  await denied(
+    prepare('environment', {
+      'POOL': {'required': false},
+    }),
+    422,
+  );
+  final limits = {
+    'POOL': {'maximum': 50},
+  };
+  await denied(prepare('environment', limits, strict: true), 422);
+  final soft = await prepare('environment', limits);
+  check(
+    soft.report['issues'].single['code'] == 'maximum' &&
+        soft.report['issues'].single['layer'] == 'environment',
+  );
+  await owner.submitPrepared(soft.update, 'Stage limit');
+  final before = await current();
+  final entry = owner.view(before, env)['entries'].single['id'];
+  Future<Json> edit(String value) async => owner.edit(await current(), {
+    'action': 'replace',
+    'environment': env,
+    'entry': entry,
+    'value': value,
+  }, '');
+  final removal = await prepare('environment', null);
+  await edit('42');
+  await denied(owner.submitPrepared(removal.update, ''), 409);
+  final historical = await owner.historicalSchema(
+    await owner.history(await current()),
+    before['revision'],
+    env,
+  );
+  check(historical['status'] == 'blocked' && (await status())['ready']);
+  await owner.configureChanges(env, 'approval', approvals: 1, set: set);
+  final strict = await prepare('environment', limits, strict: true);
+  final pending = await owner.submitPrepared(
+    strict.update,
+    'Enforce the environment limit',
+  );
+  check(pending['status'] == 'pending' && (await status())['strict'] == false);
+  final review = await recipient.inspectChange(
+    project,
+    (await recipient.reviews(reviewer)).single,
+    reviewer: reviewer,
+    code: code,
+  );
+  await recipient.decideChange(review, 'approve', reviewer: reviewer);
+  final item = (await owner.changes(set)).first;
+  await owner.decideChange(await owner.inspectChange(project, item), 'publish');
+  check((await status())['strict'] == true);
+  await denied(edit('80'), 422);
+  await owner.configureChanges(env, 'immediate', set: set);
+  await owner.submitPrepared(
+    (await prepare('environment', null)).update,
+    'Retire environment limit',
+  );
+  check(
+    (await status())['rules'].last['maximum'] == '100' &&
+        (await status())['strict'] == false,
+  );
+}
+
+Future<void> exerciseDeployments(
+  ConnectedWorkspace owner,
+  ConnectedWorkspace recipient,
+  String project,
+  String env,
+) async {
+  stdout.writeln('WORKLOAD');
+  final key = jsonDecode(stdin.readLineSync()!);
+  final principal = agentPrincipal(
+    'lab-deployer',
+    '00000000-0000-4000-8000-000000000002',
+    key['pin'],
+    jsonEncode(key['contact']),
+  );
+  const target = '12345678-1000-4000-8000-000000000003';
+  final set = await owner.createSet(project, 'Deployment fixture');
+  Future<Json> current() => owner.head(project, set);
+  final first = await current();
+  final saved = owner.enrollWorkload(
+    first,
+    env,
+    'Private runner',
+    target,
+    principal,
+  );
+  check(!saved.file.contains('Private runner'));
+  final profile = owner.openWorkload(first, env, saved.file);
+  await denied(owner.publishRelease(first, env, profile), 469);
+  await owner.edit(first, {
+    'action': 'add',
+    'kind': 'secret',
+    'name': 'PRIVATE_INPUT',
+    'value': 'synthetic-workload-marker',
+    'environment': env,
+  }, '');
+  final head = await current();
+  final overview = owner.deploymentOverview(head, env);
+  check(
+    overview['ready'] &&
+        !jsonEncode(overview).contains('PRIVATE_INPUT') &&
+        owner.workloads(set, env).single.target == target,
+  );
+  await denied(owner.publishRelease(head, target, profile), 468);
+  final issued = await owner.publishRelease(head, env, profile);
+  check(owner.savedReceipt(issued.id) == issued.receipt);
+  check(
+    !issued.bundle.contains('PRIVATE_INPUT') &&
+        !issued.bundle.contains('synthetic-workload-marker'),
+  );
+  final row = (await owner.releases(set, env)).single;
+  check(row['current'] == true && row['id'] == issued.id);
+  await denied(recipient.releases(set, env), 403);
+  await denied(
+    owner.inspectRelease(head, env, row, base64.encode(List.filled(32, 0))),
+    468,
+  );
+  final initial = await owner.inspectRelease(head, env, row, issued.receipt);
+  check(initial['observations'].isEmpty && initial['bundle'] != null);
+  stdout.writeln(
+    jsonEncode({
+      'id': issued.id,
+      'receipt': issued.receipt,
+      'bundle': initial['bundle'],
+    }),
+  );
+  check(stdin.readLineSync() == 'OBSERVED');
+  final verified = await owner.inspectRelease(head, env, row, issued.receipt);
+  final reports = (verified['observations'] as List).cast<Json>();
+  check(
+    reports.length == 2 &&
+        reports
+            .map((r) => observationStatus(r, true, DateTime.now()))
+            .toSet()
+            .containsAll(['Match', 'Mismatch']),
+  );
+  final next = await owner.publishRelease(head, env, profile);
+  stdout.writeln('REPLACED');
+  check(stdin.readLineSync() == 'INACTIVE');
+  final past = await owner.inspectRelease(head, env, row, issued.receipt);
+  check(!past['current'] && past['bundle'] == null);
+  await owner.withdrawRelease(set, next.id);
+  final history = await owner.releases(set, env);
+  check(
+    history.length == 2 &&
+        history.every((r) => r['withdrawn'] == true && r['current'] == false),
+  );
 }

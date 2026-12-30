@@ -23,7 +23,15 @@ variables:
 
 Quarkus applications can [generate the repository file](../integrations/quarkus/README.md) during packaging. Review the generated output with the same care as a handwritten schema.
 
-## Owner workflow
+## Connected Flutter workspace
+
+On the [Schemas page](../apps/flutter/README.md#check-schemas-and-deployment-readiness), owners can import a repository definition, edit administrative rules, remove a layer and inspect historical readiness. The CLI and Flutter use the same bounded YAML and JSON parser. Quote large decimal bounds beyond the exactly representable JavaScript integer range when using the web app. Use a local file from a trusted checkout. The editor shows the input document while it is being edited.
+
+The owner-only `schema_view` operation opens an authenticated revision locally. It adds rule names, types, sources, effective bounds, entry origins, layer metadata and editable administrative declarations to the ordinary assessment. Installed defaults and actual entry values are omitted. Administrator-defined enum choices are part of the editable definitions. This projection stays on the device. CI, workload and CLI readiness reports retain their opaque rule positions.
+
+Preview prepares a signed candidate batch through the same resolution and publication checks as the CLI. Invalid strict changes and conflicts stop before submission. Global previews evaluate every listed environment. Selecting a different environment reads the same candidate packet. Submission uses the reviewed batch, including its original parent digests. Existing change control and stale-write checks apply.
+
+## CLI owner workflow
 
 Use the connected CLI on the owner device. Supply the set UUID, current revision and environment UUID. Each successful import replaces only the named layer. Use `history SET` to check the revision after publication.
 

@@ -168,11 +168,14 @@ struct Bundle {
 }
 
 #[derive(Default)]
-pub(crate) struct Account(Option<(project::Holder, PublicKeys)>);
+pub(crate) struct Account(Option<(project::Holder, PublicKeys)>, Vec<u8>);
 
 #[derive(Deserialize)]
 #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
 enum Action {
+    Audit {
+        request: audit::review::Request,
+    },
     Create {
         password: String,
         root_password: String,
@@ -208,6 +211,7 @@ impl Account {
                 password,
                 root_password,
             } => {
+                self.1.clear();
                 self.0 = None;
                 let password = Zeroizing::new(password);
                 let root_password = Zeroizing::new(root_password);
@@ -250,6 +254,7 @@ impl Account {
                 relationship,
                 nonce,
             } => {
+                self.1.clear();
                 self.0 = None;
                 let password = Zeroizing::new(password);
                 let root_password = root_password.map(Zeroizing::new);
@@ -310,6 +315,10 @@ impl Account {
                 self.0 = Some((holder, state.root));
                 Ok(json!({"proof":proof,"fingerprint":fingerprint}))
             }
+            Action::Audit { request } => {
+                let (holder, _) = self.0.as_ref().ok_or(Error::Denied)?;
+                audit::review::process(holder, &mut self.1, request)
+            }
             Action::Project { request } => {
                 let (holder, root) = self.0.as_ref().ok_or(Error::Denied)?;
                 // Never route config through this path. Single-entry reveal is
@@ -327,12 +336,23 @@ impl Account {
             } => {
                 let (holder, root) = self.0.as_ref().ok_or(Error::Denied)?;
                 match operation["type"].as_str() {
+                    // Only owner-side deployment operations. Never expose the
+                    // bulk snapshot, fetch, or workload signing paths here.
+                    Some("deploy")
+                        if reveal_entry.is_none()
+                            && matches!(
+                                operation["request"]["action"].as_str(),
+                                Some(
+                                    "overview" | "enroll" | "open_profile" | "publish" | "evidence"
+                                )
+                            ) => {}
                     Some("show" | "read")
                         if operation["reveal"] == json!(reveal_entry.is_some()) => {}
                     Some(
                         "edit" | "new" | "governance" | "share" | "distribution" | "agent"
                         | "compare" | "revision_info" | "restore" | "reference_graph"
-                        | "reference_entries" | "reference",
+                        | "reference_entries" | "reference" | "schema" | "schema_view"
+                        | "readiness",
                     ) if reveal_entry.is_none() => {}
                     _ => return Err(Error::Denied),
                 }

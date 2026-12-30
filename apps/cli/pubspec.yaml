@@ -9,4 +9,3 @@ dependencies:
     path: ../../packages/formats
   envarin_crypto:
     path: ../../packages/crypto
-  yaml: ^3.1.3

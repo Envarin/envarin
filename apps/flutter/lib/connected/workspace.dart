@@ -7,10 +7,13 @@ import 'package:envarin_crypto/account.dart';
 import 'auth.dart';
 
 part 'access.dart';
+part 'audit_workspace.dart';
 part 'agent_workspace.dart';
 part 'change_workspace.dart';
 part 'history_workspace.dart';
 part 'reference_workspace.dart';
+part 'schema_workspace.dart';
+part 'deployment_workspace.dart';
 
 String _identifier() {
   final random = Random.secure();
@@ -38,7 +41,13 @@ class ConnectedWorkspace {
   final _verified = <String, String>{};
   ConnectedWorkspace(this.api);
 
+  final _workloads = <(String, String), Map<String, WorkloadProfile>>{};
+  final _receipts = <String, String>{};
+  final _checkpoints = <String, ({Json head, Json? witness})>{};
   void lock() {
+    _checkpoints.clear();
+    _workloads.clear();
+    _receipts.clear();
     _keys?.close();
     _keys = null;
     membership = null;
