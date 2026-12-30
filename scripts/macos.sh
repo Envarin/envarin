@@ -5,7 +5,11 @@ cargo build --locked --release -p envarin-bridge
 cd apps/flutter
 printf "ARCHS = %s\n" "$(uname -m)" > macos/Runner/Configs/LocalRustArch.xcconfig
 flutter pub get --enforce-lockfile
-flutter build macos --no-pub --release
+if [[ "${1:-}" == "--connected" ]]; then
+  flutter build macos --no-pub --release --dart-define-from-file="$2"
+else
+  flutter build macos --no-pub --release
+fi
 app="build/macos/Build/Products/Release/Envarin Lab.app"
 test -f "$app/Contents/Frameworks/libenvarin_bridge.dylib"
 codesign --verify --deep --strict "$app"

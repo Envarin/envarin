@@ -1,0 +1,95 @@
+# Envarin desktop and web workspace
+
+**Use synthetic data only.** Both modes are experimental.
+
+## Connected workspace
+
+Start in the sibling server checkout with JDK 21, Docker Compose, Python 3.12, Rust, Flutter and Xcode installed. Install the Rust WebAssembly target once from the client checkout with `rustup target add wasm32-unknown-unknown --toolchain 1.95.0`.
+
+```sh
+cd envarin-server
+./mvnw -q verify
+python3 examples/lab/flutter_workspace.py --client ../envarin --macos
+```
+
+The launcher builds the clients using a temporary environment file. It serves the web build on loopback and prints the URL, macOS app path and disposable account credentials in your private terminal. Omit `--macos` for web only. Keep the terminal open. Press Return to stop the services and discard the lab database. Device files you saved remain on disk. A subsequent launch starts a new realm and database.
+
+1. Choose **Continue with Keycloak** and sign in as `lab-owner`. Select **New organization**, choose different test passwords and save the encrypted device file. Reopen that file when prompted to finish registration.
+2. Create a project, environment and configuration set. Check the target before adding an entry. Base variables are inherited, while base secrets require explicit inheritance through the CLI. Editing in an environment writes an override. Deleting removes the entry across the set.
+3. Select **Relationships** to lock the device and switch identities. To reactivate a registered device, select the relationship and use the device password and saved file. Choose **Enroll** only for first registration. For a CLI member vault select `devices.json` and `device-LABEL.vault` together. Include `root.vault` and the relationship password for enrollment.
+4. **Members** lets owners invite a Keycloak subject or suspend a member. The recipient can accept from **Relationships**. A membership alone does not grant an owner’s project keys. **Devices** lists enrolled devices and permits revocation. Revocation does not erase existing copies.
+5. The local session ends on expiry, explicit exit or reload. The Keycloak browser session can remain active. Sign in again and reselect your device. Each selected relationship is tied to one access token.
+
+The connected UI manages owner-held sets. It signs encrypted changes locally, detects stale revisions and can submit changes that require approval. Use the CLI for recipient change proposals, configuration change approvals, references, compare/export workflows and additional device creation. A fresh device does not automatically acquire another device’s encrypted sets. Back up the encrypted file and both passwords separately before relying on an identity. This preview has no lost-device recovery UI.
+
+### Share an environment with a deployment partner
+
+Use separate browser profiles for the three disposable accounts to keep Keycloak sessions separate. Refresh **Recipient access** after the other person takes a step. Invitations are visible inside Envarin. No email is sent.
+
+1. As `lab-member`, copy **Your subject ID** from **Relationships**. As `lab-partner`, create a separate organization and invite that subject under **Members**. Accept as `lab-member`, register a device and open **Recipient access**. Give the owner your subject and organization IDs. For direct access instead, create a **New personal identity** and give the owner your subject ID. Each relationship has its own device file.
+2. As `lab-owner`, open the project in **Configuration** and select an environment other than Base. Choose **Invite recipient**. Enter the member’s subject and organization IDs, or choose **Use a direct personal relationship** for the personal identity. The first invitation initializes the environment using the current owner device.
+3. As the member, select the intended relationship and **Accept invitation** on the device that should receive the grant. Compare project, environment, invitation, subject, organization and device IDs with the owner over an independent authenticated channel. Exchange and retain the complete 44-character device code there. Stop if anything differs.
+4. As the owner, open **Recipient access**, choose **Verify device** and enter that code. Review **Approve device** and **Provision device** separately. As the member, choose **Receive access** and enter the original code. After locking or switching relationships, use the code from the independent exchange again.
+5. As the owner, choose **Manage shares → Share set** and select permissions explicitly. Try **See secret names only** first. As the member, select **Shared sets → Open set**. Only permitted entries are shown. Change permissions to allow secret reads and reopen the set to try a timed reveal. Proposal and export permissions are usable through the CLI.
+6. Edit the set as the owner. The old grant becomes stale. Choose **Refresh share** and reselect permissions for the new revision. **Stop sharing** revokes one set, while **Revoke invitation** ends access to every set under that invitation. Neither can erase previously obtained data.
+
+### Existing test installation
+
+From the client repository, copy `apps/flutter/.env.example` to `apps/flutter/.env` and edit the three public URLs. The build script accepts an alternative absolute file path in `ENVARIN_UI_ENV`. Values are compiled into the app and changing them requires rebuilding. Never include a password, token, private key or client secret.
+
+| Setting | Meaning |
+| --- | --- |
+| `ENVARIN_ISSUER` | Exact Keycloak realm URL without a trailing slash |
+| `ENVARIN_API_URL` | Quarkus origin without a path or trailing slash |
+| `ENVARIN_WEB_ORIGIN` | Exact browser origin without a trailing slash. Serve from its root |
+
+Use HTTPS except for the IPv4 loopback lab. The server requires the matching `ENVARIN_ISSUER` and a trusted `ENVARIN_UI_ORIGIN` equal to the browser origin for cross-origin requests. Register the two public clients described in the server README.
+
+```sh
+./scripts/ui.sh macos
+./scripts/ui.sh web
+```
+
+The web files are in `apps/flutter/build/connected-web`. Serve that directory only. The desktop app is in `apps/flutter/build/macos/Build/Products/Release/Envarin Lab.app`. A build without URL definitions opens the offline demo. Partial settings and failed sign-ins leave the connected workspace closed.
+
+### Trust boundaries
+
+Both clients use the authorization code flow with [S256 PKCE](https://www.rfc-editor.org/rfc/rfc9700.html#section-2.1.1). The browser keeps a temporary state and verifier in tab session storage during redirect. Access tokens stay in memory. The native app uses the system browser and a temporary IPv4 loopback listener. The Rust engine verifies the signed vault directory, checks the relationship pin and signs the server’s challenge. It verifies and decrypts configuration packets locally. The API sees routing identifiers, administration metadata, revision information and ciphertext.
+
+The portable file contains separately encrypted device and relationship keys and a signed public directory. The web origin supplies executable code and must be trusted with unlocked material. Passwords and displayed values can pass through Dart memory. Never open production vaults in this proof of concept.
+
+## Offline demo
+
+The macOS and browser apps open the same temporary Orbit Labs workspace. A refresh, quit or end-session action discards changes. Separate windows have independent sessions.
+
+### Try a configuration change
+
+1. Open **Core API** and use the **Production** selector to switch to **Staging**. Add a variable or a test secret. Use ⌘K or Ctrl+K to search by key.
+2. Open **Compare** and choose **Production**. The Rust engine compares values without returning secret plaintext to the comparison view.
+3. Switch from Maya Chen to Alex Reed using the identity menu. The developer can edit variables outside production and compare entries. Only the owner can reveal, copy or edit secrets and export a configuration.
+4. Switch back to the owner. Reveal a test secret for 15 seconds or hide it early with Escape. **Export** copies the selected environment to the clipboard. Secrets are excluded by default. The shared CLI formatter supports dotenv, Docker, shell, JSON, Ansible and Kubernetes Pod output.
+5. Check **Activity** for session events without entry names or values. Open **Encryption lab** for the separate synthetic grant experiment.
+
+### Scope of the demo
+
+The local Rust store encrypts names and values separately in memory with AES-256-GCM. The session holds both ciphertext and its keys. Native clients load the Rust bridge and the browser loads its WebAssembly build. There is no persistent vault, server synchronization or Keycloak login in this workspace. The identity selector simulates permissions and the activity list is a local preview. Anyone who controls the running client controls the session.
+
+Names, displayed values, edit inputs and plaintext exports can pass through Dart memory. Closing the workspace does not guarantee their erasure from memory, screenshots or clipboard history. Never paste real credentials into this demo.
+
+## Build and test
+
+Follow the [workspace build instructions](../../README.md#try-the-flutter-workspace) from the repository root. Serve the browser build over HTTP on loopback. Opening the HTML file directly will not load the Rust module.
+
+With the Rust and Flutter toolchains and Chrome installed, run the native and Chrome checks from the repository root.
+
+```sh
+python3 scripts/test_workspace.py
+cd apps/flutter
+flutter analyze --no-pub
+```
+
+The runner rebuilds both bridges and serves the WebAssembly module and test fonts on a temporary loopback port. The tests cover role and environment boundaries, masked comparisons, export formats, editing, reveal timeout and widths from 320 to 1440 logical pixels.
+
+## Visual assets
+
+[Inter](https://github.com/google/fonts/tree/main/ofl/inter) and [IBM Plex Mono](https://github.com/google/fonts/tree/main/ofl/ibmplexmono) are bundled under the licenses in `assets/fonts`. [Lucide Icons Flutter](https://pub.dev/packages/lucide_icons_flutter) supplies interface icons. The Envarin mark and environment graphic are drawn in `lib/style.dart`. See `tool/render_icons.dart` for the app icon generator.

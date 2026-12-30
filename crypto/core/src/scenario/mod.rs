@@ -9,11 +9,12 @@ pub mod audit;
 mod dual;
 use dual::{DualAuthor, PublicKeys, Signatures, check_both};
 mod identity;
-#[cfg(unix)]
+pub(crate) mod portable;
 mod project;
-#[cfg(unix)]
 pub use project::schema_diff;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod quorum;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod standby;
 #[cfg(unix)]
 pub mod vault;
@@ -21,6 +22,16 @@ mod workflow;
 use identity::{Directory, Endpoint, Identity, Pins, Proof, Role};
 use workflow::{Approved, Baseline, Covered, Proposal, Release, Signed};
 
+pub(super) fn uuid(s: &str) -> bool {
+    s.len() == 36
+        && s.bytes().enumerate().all(|(i, b)| {
+            if matches!(i, 8 | 13 | 18 | 23) {
+                b == b'-'
+            } else {
+                b.is_ascii_digit() || matches!(b, b'a'..=b'f')
+            }
+        })
+}
 const PROFILE: &str = "envarin.poc/process-v2/demo-01/epoch-1/xwing-aes256gcm-ed25519-mldsa65";
 
 #[derive(Deserialize)]

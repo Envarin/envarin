@@ -1,0 +1,1030 @@
+import 'dart:async';
+import 'package:envarin_crypto/account.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:lucide_icons_flutter/lucide_icons.dart';
+import '../style.dart';
+import 'auth.dart';
+import 'auth_native.dart'
+    if (dart.library.js_interop) 'auth_web.dart'
+    as platform;
+import 'workspace.dart';
+import 'forms.dart';
+
+part 'sharing.dart';
+
+enum PageId {
+  identities('Relationships', LucideIcons.contact),
+  projects('Projects', LucideIcons.box),
+  config('Configuration', LucideIcons.slidersHorizontal),
+  sharing('Recipient access', LucideIcons.share2),
+  devices('Devices', LucideIcons.laptop),
+  members('Members', LucideIcons.users);
+
+  const PageId(this.title, this.icon);
+  final String title;
+  final IconData icon;
+}
+
+class ConnectedScreen extends StatefulWidget {
+  final Settings settings;
+  const ConnectedScreen(this.settings, {super.key});
+  @override
+  State<ConnectedScreen> createState() => _ConnectedState();
+}
+
+class _ConnectedState extends State<ConnectedScreen>
+    with WidgetsBindingObserver {
+  ConnectedWorkspace? session;
+  ConnectedWorkspace get ws => session!;
+  PageId page = PageId.identities;
+  Json? project, doc, view;
+  Json? selectedInvite, receivedGrant;
+  final List<Json> availableShares = [];
+  final search = TextEditingController();
+  String env = 'base', query = '', subject = '';
+  String? problem, notice;
+  List<Json> rows = [], invites = [], envs = [], sets = [];
+  bool busy = false;
+  Timer? expiry, mask;
+  String? visible, plain;
+  int generation = 0, focusVersion = 0;
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    run(() => login(true));
+  }
+
+  @override
+  void dispose() {
+    generation++;
+    WidgetsBinding.instance.removeObserver(this);
+    expiry?.cancel();
+    mask?.cancel();
+    session?.close();
+    search.dispose();
+    super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state != AppLifecycleState.resumed) {
+      focusVersion++;
+      hide();
+    } else if (session != null && !DateTime.now().isBefore(ws.api.expires))
+      end(expired: true);
+  }
+
+  void hide() {
+    mask?.cancel();
+    if (visible != null && mounted)
+      setState(() {
+        visible = null;
+        plain = null;
+      });
+  }
+
+  void clear() {
+    hide();
+    doc = null;
+    view = null;
+    selectedInvite = null;
+    receivedGrant = null;
+    availableShares.clear();
+    query = '';
+    search.clear();
+    rows = [];
+    invites = [];
+    sets = [];
+    envs = [];
+    env = 'base';
+  }
+
+  void end({bool expired = false}) {
+    generation++;
+    expiry?.cancel();
+    session?.close();
+    session = null;
+    Navigator.of(context).popUntil((route) => route.isFirst);
+    setState(() {
+      clear();
+      page = PageId.identities;
+      project = null;
+      subject = '';
+      busy = false;
+      notice = null;
+      problem = expired
+          ? 'Your session expired. Sign in again to continue.'
+          : null;
+    });
+  }
+
+  Future<void> run(Future<void> Function() task) async {
+    if (busy || !mounted) return;
+    final version = generation;
+    hide();
+    setState(() {
+      busy = true;
+      problem = null;
+      notice = null;
+    });
+    try {
+      await task();
+    } catch (e) {
+      if (!mounted || generation != version) return;
+      final status = e is Failure ? e.status : 0;
+      if (status == 401) {
+        end(expired: true);
+        return;
+      }
+      final readingShare = page == PageId.sharing && receivedGrant != null;
+      if (readingShare) clear();
+      if (status == 403 && session != null) {
+        ws.lock();
+        project = null;
+        clear();
+        page = PageId.identities;
+      }
+      problem = switch (status) {
+        400 =>
+          'The server declined this input. Check the names and identifiers.',
+        403 =>
+          'Access denied. Refresh your relationships and check device enrollment and permissions.',
+        404 => 'This resource is unavailable. Refresh to see the current list.',
+        409 when readingShare =>
+          'This share has changed. Refresh Recipient access and check the latest revision.',
+        409 =>
+          'The server state changed. Refresh before making another change.',
+        460 =>
+          'Device verification failed. Check the original code and the selected relationship. No access was granted.',
+        422 =>
+          'Validation blocked this revision. Check the configuration rules.',
+        428 =>
+          'A commit message is required. Repeat the change and include one.',
+        _ =>
+          session == null
+              ? 'Sign-in failed. Check the service URLs and try again.'
+              : 'Could not complete the request. Check the device file, passwords, input and connection. Refresh before retrying.',
+      };
+    } finally {
+      if (mounted && generation == version) setState(() => busy = false);
+    }
+  }
+
+  Future<void> login(bool returning) async {
+    final api = await (returning
+        ? platform.resume(widget.settings)
+        : platform.signIn(widget.settings));
+    if (api == null) return;
+    if (!mounted) {
+      api.close();
+      return;
+    }
+    session = ConnectedWorkspace(api);
+    expiry = Timer(api.expires.difference(DateTime.now()), () {
+      if (mounted) end(expired: true);
+    });
+    await load(PageId.identities);
+  }
+
+  Future<void> load(PageId next) async {
+    clear();
+    page = next;
+    switch (page) {
+      case PageId.identities:
+        ws.lock();
+        project = null;
+        rows = await ws.memberships();
+        subject = (await ws.who())['subject'];
+        invites = await ws.invitations();
+      case PageId.projects:
+        project = null;
+        rows = await ws.projects();
+      case PageId.sharing:
+        rows = await ws.accessList();
+      case PageId.devices:
+        rows = await ws.devices();
+      case PageId.members:
+        rows = await ws.members();
+      case PageId.config:
+        await loadConfig();
+    }
+  }
+
+  Future<void> loadConfig({String? set, String? environment}) async {
+    final pid = project!['id'] as String;
+    final previous = set ?? doc?['set'];
+    final target = environment ?? env;
+    doc = null;
+    view = null;
+    query = '';
+    search.clear();
+    envs = await ws.environments(pid);
+    env = envs.any((e) => e['id'] == target) ? target : 'base';
+    sets = await ws.sets(pid);
+    if (sets.isEmpty) return;
+    final selected =
+        sets.where((s) => s['id'] == previous).firstOrNull ?? sets.first;
+    final head = await ws.head(pid, selected['id'], revision: selected['head']);
+    final data = ws.view(head, env);
+    doc = head;
+    view = data;
+  }
+
+  Future<void> refresh() => page == PageId.config ? loadConfig() : load(page);
+  String get scope => env == 'base'
+      ? 'Base configuration'
+      : envs.firstWhere((e) => e['id'] == env)['name'];
+  Future<void> register([Json? invite, bool personal = false]) async {
+    final data = await form(
+      context,
+      personal
+          ? 'New personal identity'
+          : invite == null
+          ? 'New organization'
+          : 'Join ${invite["display_name"]}',
+      personal
+          ? Task.personal
+          : invite == null
+          ? Task.create
+          : Task.join,
+    );
+    if (data == null || !mounted || session == null) return;
+    final keys = await Account.open();
+    late Json file;
+    try {
+      file = keys.create(data['device'], data['root']);
+    } finally {
+      keys.close();
+    }
+    if (!mounted || session == null || !await saveVault(file['bundle'])) return;
+    if (!mounted || session == null) return;
+    if (!await confirm(
+      context,
+      'Verify your saved file',
+      'Choose the encrypted file you just saved to confirm you have a copy before registering this relationship.',
+      'Choose file',
+    ))
+      return;
+    final verified = await readVault();
+    if (verified == null) return;
+    if (verified != file['bundle']) throw const FormatException();
+    final registered = await ws.register(
+      data['name'],
+      file['pin'],
+      invitation: invite?['id'],
+      personal: personal,
+    );
+    await load(PageId.identities);
+    final member = rows.singleWhere(
+      (r) => r['id'] == registered['membership'] && r['rootPin'] == file['pin'],
+    );
+    await ws.select(
+      member,
+      verified,
+      data['device'],
+      rootPassword: data['root'],
+    );
+    await load(invite == null && !personal ? PageId.projects : PageId.sharing);
+    notice = 'Device enrolled. Keep your encrypted file for future sign-ins.';
+  }
+
+  Future<void> select(Json member) async {
+    final data = await form(context, 'Unlock ${member["name"]}', Task.unlock);
+    if (data == null || !mounted || session == null) return;
+    final file = await readVault();
+    if (file == null) return;
+    await ws.select(member, file, data['device'], rootPassword: data['root']);
+    await load(member['owner'] == true ? PageId.projects : PageId.sharing);
+  }
+
+  Future<void> create(String type) async {
+    final data = await form(context, 'New $type', Task.name);
+    if (data == null) return;
+    final name = data['name'] as String;
+    if (type == 'project') {
+      final pid = await ws.createProject(name);
+      project = (await ws.projects()).singleWhere((r) => r['id'] == pid);
+      await load(PageId.config);
+    } else if (type == 'environment') {
+      final eid = await ws.createEnvironment(project!['id'], name);
+      await loadConfig(environment: eid);
+    } else {
+      final sid = await ws.createSet(project!['id'], name);
+      await loadConfig(set: sid);
+    }
+  }
+
+  Future<void> edit([Json? row, bool delete = false]) async {
+    final data = await form(
+      context,
+      delete
+          ? 'Delete entry'
+          : row == null
+          ? 'Add entry'
+          : 'Update value',
+      delete ? Task.delete : Task.entry,
+      row: row,
+      scope: scope,
+    );
+    if (data == null) return;
+    final result = await ws.edit(doc!, {
+      'action': delete
+          ? 'delete'
+          : row == null
+          ? 'add'
+          : 'replace',
+      if (row != null) 'entry': row['id'],
+      if (row == null) ...{
+        'kind': data['secret'] ? 'secret' : 'config',
+        'name': data['key'],
+      },
+      if (!delete) ...{'environment': env, 'value': data['value']},
+    }, data['message']);
+    notice = result['status'] == 'pending'
+        ? 'Submitted for approval. The active revision is unchanged.'
+        : 'Saved revision ${result["revision"]}.';
+    await loadConfig();
+  }
+
+  Future<void> reveal(Json row) async {
+    final focus = focusVersion;
+    final String value;
+    if (receivedGrant != null) {
+      final revealed = await ws.readShared(
+        selectedInvite!,
+        receivedGrant!,
+        revealEntry: row['id'],
+      );
+      value = revealed['value'];
+    } else {
+      value = await ws.reveal(doc!, env, row['id']);
+    }
+    if (!mounted || session == null || focus != focusVersion) return;
+    visible = row['id'];
+    plain = value;
+    mask = Timer(const Duration(seconds: 15), hide);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (session == null)
+      return Scaffold(
+        body: Center(
+          child: SingleChildScrollView(
+            padding: const EdgeInsets.all(22),
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 480),
+              child: panel(
+                Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    const Heading(
+                      'Envarin',
+                      'Connected workspace',
+                      brand: true,
+                    ),
+                    Padding(
+                      padding: const EdgeInsets.all(26),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          const Text(
+                            'Sign in to your workspace',
+                            style: TextStyle(
+                              fontSize: 22,
+                              fontWeight: FontWeight.w700,
+                            ),
+                          ),
+                          const SizedBox(height: 12),
+                          const Text(
+                            'Sign in with Keycloak, then unlock a device for the relationship you want to use.',
+                            style: TextStyle(color: muted, height: 1.55),
+                          ),
+                          const SizedBox(height: 22),
+                          const Text('Identity provider', style: small),
+                          Text(widget.settings.issuer.toString(), style: mono),
+                          const SizedBox(height: 14),
+                          const Text('Configuration API', style: small),
+                          Text(widget.settings.api.toString(), style: mono),
+                          const SizedBox(height: 24),
+                          if (problem != null) message(),
+                          if (busy)
+                            const LinearProgressIndicator()
+                          else
+                            action(
+                              LucideIcons.arrowRight,
+                              'Continue with Keycloak',
+                              () => run(() => login(false)),
+                              primary: true,
+                            ),
+                          const SizedBox(height: 16),
+                          const Text(
+                            'Test environment  ·  Use synthetic data only',
+                            textAlign: TextAlign.center,
+                            style: small,
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+    final wide = MediaQuery.sizeOf(context).width >= 960;
+    return CallbackShortcuts(
+      bindings: {const SingleActivator(LogicalKeyboardKey.escape): hide},
+      child: Focus(
+        autofocus: true,
+        child: Scaffold(
+          drawer: wide ? null : Drawer(width: 245, child: navigation(true)),
+          onDrawerChanged: (_) => hide(),
+          body: SafeArea(
+            child: Row(
+              children: [
+                if (wide) SizedBox(width: 238, child: navigation(false)),
+                Expanded(
+                  child: Column(
+                    children: [
+                      Material(
+                        color: Colors.white,
+                        child: Padding(
+                          padding: EdgeInsets.symmetric(
+                            horizontal: wide ? 32 : 12,
+                            vertical: 12,
+                          ),
+                          child: Row(
+                            children: [
+                              if (!wide)
+                                Builder(
+                                  builder: (ctx) => tool(
+                                    LucideIcons.menu,
+                                    'Navigation',
+                                    () => Scaffold.of(ctx).openDrawer,
+                                  ),
+                                ),
+                              Expanded(
+                                child: Text(
+                                  ws.membership?['organizationId'] == ''
+                                      ? 'Direct relationship'
+                                      : ws.membership?['organization'] ??
+                                            'Account',
+                                  overflow: TextOverflow.ellipsis,
+                                  style: label,
+                                ),
+                              ),
+                              if (MediaQuery.sizeOf(context).width > 630) ...[
+                                const Icon(
+                                  LucideIcons.shieldCheck,
+                                  size: 16,
+                                  color: green,
+                                ),
+                                const SizedBox(width: 7),
+                                Text(ws.api.origin.host, style: small),
+                                const SizedBox(width: 18),
+                              ],
+                              tool(
+                                LucideIcons.refreshCw,
+                                'Refresh',
+                                () => run(refresh),
+                              ),
+                              tool(
+                                LucideIcons.logOut,
+                                'End local session',
+                                () => end(),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                      if (busy)
+                        const LinearProgressIndicator(minHeight: 2)
+                      else
+                        const Divider(height: 2),
+                      Expanded(
+                        child: IgnorePointer(
+                          ignoring: busy,
+                          child: ListView(
+                            padding: EdgeInsets.all(wide ? 34 : 16),
+                            children: [
+                              if (problem != null || notice != null) message(),
+                              Wrap(
+                                spacing: 16,
+                                runSpacing: 12,
+                                alignment: WrapAlignment.spaceBetween,
+                                crossAxisAlignment: WrapCrossAlignment.center,
+                                children: [
+                                  Text(
+                                    page.title,
+                                    style: const TextStyle(
+                                      fontWeight: FontWeight.w700,
+                                      fontSize: 27,
+                                      letterSpacing: -.8,
+                                    ),
+                                  ),
+                                  if (page == PageId.identities)
+                                    action(
+                                      LucideIcons.plus,
+                                      'New organization',
+                                      () => run(register),
+                                      primary: true,
+                                    ),
+                                  if (page == PageId.projects &&
+                                      ws.membership?['owner'] == true)
+                                    action(
+                                      LucideIcons.plus,
+                                      'New project',
+                                      () => run(() => create('project')),
+                                      primary: true,
+                                    ),
+                                  if (page == PageId.members)
+                                    action(
+                                      LucideIcons.plus,
+                                      'Invite member',
+                                      () => run(invite),
+                                      primary: true,
+                                    ),
+                                  if (page == PageId.config && view != null)
+                                    action(
+                                      LucideIcons.plus,
+                                      'Add entry',
+                                      () => run(edit),
+                                      primary: true,
+                                    ),
+                                ],
+                              ),
+                              const SizedBox(height: 20),
+                              if (page == PageId.sharing)
+                                ...sharing()
+                              else if (page == PageId.config)
+                                ...configuration()
+                              else
+                                ...directory(),
+                            ],
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget navigation(bool drawer) => Material(
+    color: navy,
+    child: SafeArea(
+      child: Builder(
+        builder: (ctx) => ListView(
+          padding: const EdgeInsets.all(16),
+          children: [
+            const Padding(
+              padding: EdgeInsets.symmetric(vertical: 15, horizontal: 8),
+              child: Row(
+                children: [
+                  CustomPaint(size: Size.square(31), painter: Brand()),
+                  SizedBox(width: 10),
+                  Text(
+                    'Envarin',
+                    style: TextStyle(
+                      color: Colors.white,
+                      fontSize: 23,
+                      fontWeight: FontWeight.bold,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            const SizedBox(height: 16),
+            Padding(
+              padding: const EdgeInsets.all(10),
+              child: Text(
+                ws.membership?['name'] ?? 'Choose a relationship',
+                style: const TextStyle(color: steel),
+              ),
+            ),
+            for (final item in PageId.values)
+              if (item == PageId.identities ||
+                  ws.membership != null &&
+                      (item != PageId.config || project != null) &&
+                      (![PageId.members, PageId.projects].contains(item) ||
+                          ws.membership!['owner'] == true))
+                ListTile(
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(9),
+                  ),
+                  selected: item == page,
+                  selectedTileColor: const Color(0xff213a66),
+                  selectedColor: Colors.white,
+                  textColor: steel,
+                  iconColor: steel,
+                  leading: Icon(item.icon, size: 18),
+                  title: Text(item.title, style: label),
+                  onTap: () {
+                    if (drawer) Navigator.pop(ctx);
+                    if (item != page) run(() => load(item));
+                  },
+                ),
+            const Divider(height: 48, color: Color(0xff304361)),
+            const Padding(
+              padding: EdgeInsets.symmetric(horizontal: 12),
+              child: Text(
+                'Connected lab  ·  Test data only',
+                style: TextStyle(color: steel, fontSize: 12),
+              ),
+            ),
+          ],
+        ),
+      ),
+    ),
+  );
+
+  Widget message() => Padding(
+    padding: const EdgeInsets.only(bottom: 16),
+    child: Text(
+      problem ?? notice ?? '',
+      style: TextStyle(
+        color: problem == null ? green : Colors.red.shade800,
+        fontWeight: FontWeight.w600,
+      ),
+    ),
+  );
+  Future<void> invite() async {
+    final data = await form(context, 'Invite member', Task.invite);
+    if (data == null) return;
+    await ws.invite(data['subject']);
+    notice = 'Invitation created.';
+  }
+
+  Widget tile(
+    String title,
+    String detail,
+    IconData icon, {
+    VoidCallback? open,
+    Widget? trailing,
+  }) => ListTile(
+    contentPadding: const EdgeInsets.symmetric(horizontal: 18, vertical: 8),
+    leading: Icon(icon, color: blue),
+    title: Text(title, style: label),
+    subtitle: Text(detail, style: small),
+    onTap: open,
+    trailing:
+        trailing ??
+        (open == null ? null : const Icon(LucideIcons.chevronRight, size: 16)),
+  );
+  List<Widget> directory() => [
+    if (page == PageId.identities) ...[
+      const Heading(
+        'Select a relationship',
+        'Each relationship uses its own device keys and permissions.',
+      ),
+      const SizedBox(height: 16),
+      SelectableText('Your subject ID  ·  $subject', style: small),
+      const SizedBox(height: 10),
+      if (!rows.any((m) => m['organizationId'] == ''))
+        Align(
+          alignment: Alignment.centerLeft,
+          child: action(
+            LucideIcons.userPlus,
+            'New personal identity',
+            () => run(() => register(null, true)),
+          ),
+        ),
+      const SizedBox(height: 14),
+      for (final invitation in invites)
+        panel(
+          tile(
+            'Join ${invitation["display_name"]}',
+            'Organization invitation',
+            LucideIcons.mail,
+            open: () => run(() => register(invitation)),
+          ),
+        ),
+    ],
+    if (page == PageId.devices) ...[
+      ...identityDetails(),
+      const Text(
+        'Revoking a device blocks future server access. Existing local copies are unaffected.',
+        style: small,
+      ),
+      const SizedBox(height: 12),
+    ],
+    if (rows.isEmpty && invites.isEmpty && !busy && problem == null)
+      panel(
+        Padding(
+          padding: const EdgeInsets.all(26),
+          child: Text(switch (page) {
+            PageId.identities =>
+              'No relationships yet. Create an organization or accept an invitation.',
+            PageId.projects => 'No owned projects for this relationship.',
+            _ => 'Nothing to display.',
+          }, style: const TextStyle(color: muted)),
+        ),
+      ),
+    if (rows.isNotEmpty)
+      panel(
+        Column(
+          children: [
+            for (final r in rows) ...[
+              if (r != rows.first) const Divider(height: 1),
+              switch (page) {
+                PageId.identities => tile(
+                  r['name'],
+                  '${r["organization"] == "" ? "Direct" : r["organization"]}  ·  ${r["id"]}',
+                  LucideIcons.keyRound,
+                  open: () => run(() => select(r)),
+                ),
+                PageId.projects => tile(
+                  r['name'],
+                  r['archived'] ? 'Archived' : r['id'],
+                  LucideIcons.box,
+                  open: r['archived']
+                      ? null
+                      : () => run(() async {
+                          project = r;
+                          await load(PageId.config);
+                        }),
+                ),
+                PageId.devices => tile(
+                  r['current']
+                      ? 'Current device'
+                      : r['revoked']
+                      ? 'Revoked device'
+                      : 'Enrolled device',
+                  r['fingerprint'],
+                  LucideIcons.laptop,
+                  trailing: r['revoked']
+                      ? null
+                      : tool(
+                          LucideIcons.ban,
+                          'Revoke device',
+                          () => run(() async {
+                            if (await confirm(
+                              context,
+                              'Revoke device?',
+                              r['current']
+                                  ? 'This is your current device. You may lose access to encrypted sets held only by this device.'
+                                  : 'Block this device from future access?',
+                              'Revoke',
+                              danger: true,
+                            )) {
+                              await ws.revoke(r['id']);
+                              await load(
+                                r['current']
+                                    ? PageId.identities
+                                    : PageId.devices,
+                              );
+                            }
+                          }),
+                        ),
+                ),
+                PageId.members => tile(
+                  r['display_name'],
+                  r['suspended'] ? 'Suspended' : r['subject'],
+                  LucideIcons.user,
+                  trailing: r['id'] == ws.relationship || r['suspended']
+                      ? null
+                      : tool(
+                          LucideIcons.ban,
+                          'Suspend member',
+                          () => run(() async {
+                            if (await confirm(
+                              context,
+                              'Suspend member?',
+                              'Suspend ${r["display_name"]} in this organization?',
+                              'Suspend',
+                              danger: true,
+                            )) {
+                              await ws.suspend(r['id']);
+                              await refresh();
+                            }
+                          }),
+                        ),
+                ),
+                _ => const SizedBox.shrink(),
+              },
+            ],
+          ],
+        ),
+      ),
+  ];
+
+  List<Widget> configuration() {
+    final entries = (view?['entries'] as List? ?? [])
+        .cast<Json>()
+        .where((r) => r['name'].toString().toLowerCase().contains(query))
+        .toList();
+    return [
+      Heading(
+        project!['name'],
+        view == null
+            ? 'Create an encrypted set to get started.'
+            : '${view!["title"]}  ·  Revision ${doc!["revision"]}  ·  $scope',
+      ),
+      const SizedBox(height: 18),
+      Wrap(
+        spacing: 10,
+        runSpacing: 10,
+        children: [
+          if (env != 'base')
+            action(
+              LucideIcons.userPlus,
+              'Invite recipient',
+              () => run(inviteRecipient),
+            ),
+          if (sets.isNotEmpty)
+            chooser('Set', doc?['set'], [
+              for (final s in sets)
+                (
+                  s['id'] as String,
+                  s['id'] == doc?['set']
+                      ? view!['title'] as String
+                      : '${s["id"].substring(0, 8)}  ·  r${s["head"]}',
+                ),
+            ], (v) => run(() => loadConfig(set: v))),
+          action(LucideIcons.plus, 'New set', () => run(() => create('set'))),
+          chooser('Environment', env, [
+            ('base', 'Base configuration'),
+            for (final e in envs) (e['id'] as String, e['name'] as String),
+          ], (v) => run(() => loadConfig(environment: v))),
+          action(
+            LucideIcons.plus,
+            'New environment',
+            () => run(() => create('environment')),
+          ),
+        ],
+      ),
+      const SizedBox(height: 18),
+      if (view != null)
+        panel(
+          Column(
+            children: [
+              Padding(
+                padding: const EdgeInsets.all(16),
+                child: TextField(
+                  controller: search,
+                  key: ValueKey((doc?['set'], env, doc?['revision'])),
+                  onChanged: (v) {
+                    hide();
+                    setState(() => query = v.trim().toLowerCase());
+                  },
+                  decoration: const InputDecoration(
+                    prefixIcon: Icon(LucideIcons.search, size: 16),
+                    hintText: 'Search by key',
+                  ),
+                ),
+              ),
+              if (entries.isEmpty)
+                Padding(
+                  padding: const EdgeInsets.all(30),
+                  child: Text(
+                    query.isEmpty
+                        ? 'No entries in this set.'
+                        : 'No matching keys.',
+                    style: small,
+                  ),
+                ),
+              for (final row in entries) ...[
+                const Divider(height: 1),
+                entry(row),
+              ],
+            ],
+          ),
+        ),
+    ];
+  }
+
+  Widget chooser(
+    String title,
+    String? current,
+    List<(String, String)> options,
+    ValueChanged<String> choose,
+  ) => PopupMenuButton<String>(
+    tooltip: title,
+    initialValue: current,
+    onSelected: choose,
+    onOpened: hide,
+    itemBuilder: (_) => [
+      for (final o in options)
+        CheckedPopupMenuItem(
+          value: o.$1,
+          checked: current == o.$1,
+          child: Text(o.$2),
+        ),
+    ],
+    child: Container(
+      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+      decoration: BoxDecoration(
+        border: Border.all(color: line),
+        color: Colors.white,
+        borderRadius: BorderRadius.circular(9),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Flexible(
+            child: Text(
+              options.where((o) => o.$1 == current).firstOrNull?.$2 ?? title,
+              style: label,
+              overflow: TextOverflow.ellipsis,
+            ),
+          ),
+          const SizedBox(width: 9),
+          const Icon(LucideIcons.chevronDown, size: 15),
+        ],
+      ),
+    ),
+  );
+  Widget entry(Json row) {
+    final secret = row['kind'] == 'secret';
+    final shown = row['id'] == visible;
+    final text = shown
+        ? plain!
+        : row['redacted'] == true
+        ? '••••••••••••'
+        : row['value'] ?? (receivedGrant != null && secret ? 'Name only' : '—');
+    final name = Text(row['name'], style: mono);
+    final value = Row(
+      children: [
+        Expanded(
+          child: Text(
+            text,
+            style: mono.copyWith(color: muted),
+            maxLines: 3,
+            overflow: TextOverflow.ellipsis,
+          ),
+        ),
+        if (row['redacted'] == true)
+          tool(
+            shown ? LucideIcons.eyeOff : LucideIcons.eye,
+            shown ? 'Hide secret' : 'Reveal for 15 seconds',
+            shown ? hide : () => run(() => reveal(row)),
+          ),
+      ],
+    );
+    final buttons = receivedGrant != null
+        ? const SizedBox.shrink()
+        : Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              tool(
+                LucideIcons.pencil,
+                'Edit value',
+                () => run(() => edit(row)),
+              ),
+              if (RegExp('^[a-f0-9]{32}\$').hasMatch(row['id']))
+                tool(
+                  LucideIcons.trash2,
+                  'Delete everywhere',
+                  () => run(() => edit(row, true)),
+                ),
+            ],
+          );
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 10, horizontal: 18),
+      child: LayoutBuilder(
+        builder: (_, c) => c.maxWidth < 660
+            ? Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  name,
+                  value,
+                  Wrap(
+                    spacing: 10,
+                    crossAxisAlignment: WrapCrossAlignment.center,
+                    children: [
+                      kind(secret),
+                      Text(row['origin'], style: small),
+                      buttons,
+                    ],
+                  ),
+                ],
+              )
+            : Row(
+                children: [
+                  Expanded(flex: 3, child: name),
+                  Expanded(flex: 4, child: value),
+                  SizedBox(
+                    width: 110,
+                    child: Align(
+                      alignment: Alignment.centerLeft,
+                      child: kind(secret),
+                    ),
+                  ),
+                  SizedBox(width: 86, child: Text(row['origin'], style: small)),
+                  buttons,
+                ],
+              ),
+      ),
+    );
+  }
+}

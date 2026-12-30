@@ -21,7 +21,6 @@ pub(super) struct Signatures {
 }
 
 impl DualAuthor {
-    #[cfg(unix)]
     pub fn from_seeds(seed: &[u8]) -> Result<Self> {
         if seed.len() != 64 {
             return Err(Error::Invalid);

@@ -1,7 +1,7 @@
 //! Verify the current encrypted heads locally. Return only set-level
 //! routing metadata, never entry identifiers, schema contents or plaintext.
 use super::*;
-use crate::scenario::audit;
+use crate::scenario;
 use std::collections::BTreeSet;
 
 pub(super) fn inspect(
@@ -10,18 +10,18 @@ pub(super) fn inspect(
     heads: Vec<Head>,
     environments: Vec<String>,
 ) -> Result<Value> {
-    ensure(audit::uuid(project) && heads.len() <= 64 && environments.len() <= 256)?;
+    ensure(scenario::uuid(project) && heads.len() <= 64 && environments.len() <= 256)?;
     let mut ids = BTreeSet::new();
     ensure(
         environments
             .iter()
-            .all(|env| audit::uuid(env) && ids.insert(env)),
+            .all(|env| scenario::uuid(env) && ids.insert(env)),
     )?;
     let mut sets = BTreeMap::new();
     for head in heads {
         ensure(
             head.project == project
-                && audit::uuid(&head.set)
+                && scenario::uuid(&head.set)
                 && head.revision > 0
                 && !sets.contains_key(&head.set),
         )?;
@@ -29,7 +29,7 @@ pub(super) fn inspect(
         doc.validate()?;
         let reason = &head.packet.context[5];
         let source = reason.strip_suffix(":cc1").unwrap_or(reason);
-        ensure(matches!(source, "edit" | "resolve") || audit::uuid(source))?;
+        ensure(matches!(source, "edit" | "resolve") || scenario::uuid(source))?;
         let suite = if chacha_revision("revision", &head.packet.context) {
             "chacha20"
         } else {

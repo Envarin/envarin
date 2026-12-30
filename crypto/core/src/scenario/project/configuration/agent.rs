@@ -146,6 +146,7 @@ pub(super) enum Request {
         reports: BTreeMap<String, Packet>,
     },
     #[serde(skip)]
+    #[cfg_attr(not(unix), allow(dead_code))]
     Run {
         job: Box<Job>,
         expected: String,

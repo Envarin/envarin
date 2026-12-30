@@ -53,7 +53,6 @@ pub(crate) fn rng() -> Result<ChaCha20Rng> {
 
 pub struct Author(SigningKey);
 impl Author {
-    #[cfg(unix)]
     pub(crate) fn from_seed(seed: &[u8; 32]) -> Self {
         Self(SigningKey::from_bytes(seed))
     }
@@ -119,7 +118,6 @@ fn seal_hpke<A: hpke::aead::Aead>(
 }
 pub struct Device(<XWing as Kem>::PrivateKey);
 impl Device {
-    #[cfg(unix)]
     pub(crate) fn from_seed(seed: &[u8]) -> Result<Self> {
         <XWing as Kem>::PrivateKey::from_bytes(seed)
             .map(Self)

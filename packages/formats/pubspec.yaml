@@ -1,0 +1,5 @@
+name: envarin_formats
+description: Shared plaintext export renderers for Envarin clients.
+publish_to: none
+environment:
+  sdk: ^3.10.0

@@ -111,9 +111,13 @@ dart compile exe apps/cli/bin/envarin.dart -o target/release/envarin-cli
 ./scripts/workload.sh --help
 ```
 
-## Try the Flutter lab
+## Try the Flutter workspace
 
-On a Mac with Xcode and Flutter installed, build the local app for the host CPU. The build script verifies the local signature and runs the packaged app’s self-test. Open **Envarin Lab** and select **Run experiment**.
+For a connected workspace, follow the [Keycloak and Quarkus setup](apps/flutter/README.md#connected-workspace). The launcher builds both clients against a disposable lab using temporary public URLs. For an existing installation use [the client environment template](apps/flutter/.env.example).
+
+The commands below open a temporary offline demo with synthetic entries. Use **Compare** to check two environments, or choose **Encryption lab** and **Run experiment** for the original grant demonstration. Use fictitious data only.
+
+On a Mac with Xcode and Flutter installed, build the local app for the host CPU. The build script verifies the local signature and runs the packaged app’s self-test.
 
 ```sh
 ./scripts/macos.sh
@@ -131,7 +135,7 @@ flutter build web --no-pub --no-web-resources-cdn
 python3 -m http.server 8080 --bind 127.0.0.1 --directory build/web
 ```
 
-Open [the local lab](http://127.0.0.1:8080/) and stop the server with Ctrl+C when finished.
+Open [the local workspace](http://127.0.0.1:8080/) and stop the server with Ctrl+C when finished.
 
 ## Inspect cryptographic health
 

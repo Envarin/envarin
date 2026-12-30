@@ -3,12 +3,8 @@
 pub mod backup;
 pub mod incident;
 mod review;
+use super::portable::*;
 use super::*;
-use aes_gcm::{
-    Aes256Gcm, KeyInit,
-    aead::{Aead, Payload},
-};
-use argon2::{Algorithm, Argon2, Params, Version};
 use standby::Standby;
 use std::{
     collections::BTreeMap,
@@ -19,93 +15,7 @@ use std::{
 };
 use zeroize::Zeroizing;
 
-const FORMAT: &str = "envarin.poc/vault-v1/argon2id-19-m65536-t3-p4/aes256gcm";
 const LIMIT: u64 = 512 * 1024;
-#[derive(Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Locked {
-    format: String,
-    salt: [u8; 16],
-    nonce: [u8; 12],
-    ciphertext: String,
-}
-
-fn derive(unlock: &[u8], salt: &[u8]) -> Result<Zeroizing<[u8; 32]>> {
-    if !(16..=1024).contains(&unlock.len()) {
-        return Err(Error::Denied);
-    }
-    let params = Params::new(65536, 3, 4, Some(32)).map_err(|_| Error::Invalid)?;
-    let mut key = Zeroizing::new([0; 32]);
-    Argon2::new(Algorithm::Argon2id, Version::V0x13, params)
-        .hash_password_into(unlock, salt, key.as_mut())
-        .map_err(|_| Error::Denied)?;
-    Ok(key)
-}
-impl Locked {
-    fn encrypt(unlock: &[u8], scope: &impl Serialize, plaintext: &[u8]) -> Result<Self> {
-        let salt = *random()?;
-        let nonce = *random::<12>()?;
-        let key = derive(unlock, &salt)?;
-        let cipher = Aes256Gcm::new_from_slice(key.as_ref()).map_err(|_| Error::Invalid)?;
-        let aad = bytes(&(FORMAT, scope, salt))?;
-        let sealed = cipher
-            .encrypt(
-                &nonce.into(),
-                Payload {
-                    msg: plaintext,
-                    aad: &aad,
-                },
-            )
-            .map_err(|_| Error::Denied)?;
-        Ok(Self {
-            format: FORMAT.into(),
-            salt,
-            nonce,
-            ciphertext: encode(sealed),
-        })
-    }
-    fn decrypt(&self, unlock: &[u8], scope: &impl Serialize) -> Result<Secret> {
-        if self.format != FORMAT {
-            return Err(Error::Invalid);
-        }
-        let key = derive(unlock, &self.salt)?;
-        let cipher = Aes256Gcm::new_from_slice(key.as_ref()).map_err(|_| Error::Invalid)?;
-        let aad = bytes(&(FORMAT, scope, self.salt))?;
-        cipher
-            .decrypt(
-                &self.nonce.into(),
-                Payload {
-                    msg: &decode(&self.ciphertext)?,
-                    aad: &aad,
-                },
-            )
-            .map(Zeroizing::new)
-            .map_err(|_| Error::Denied)
-    }
-}
-
-#[derive(Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Entry {
-    signing: PublicKeys,
-    encryption: String,
-    added: u64,
-    revoked: Option<u64>,
-}
-#[derive(Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct DirectoryState {
-    root: PublicKeys,
-    role: Role,
-    revision: u64,
-    devices: BTreeMap<String, Entry>,
-}
-#[derive(Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct DirectoryFile {
-    body: DirectoryState,
-    signature: Signatures,
-}
 fn io<T>(r: std::io::Result<T>) -> Result<T> {
     r.map_err(|_| Error::Denied)
 }
@@ -197,70 +107,6 @@ fn describe(body: &DirectoryState) -> Result<Value> {
     Ok(
         json!({"role":body.role,"identity":fingerprint(&body.root)?,"revision":body.revision,"devices":devices}),
     )
-}
-
-// This profile cannot sign arbitrary payloads or process-v2 operations.
-const MEMBER_PROFILE: &str = "envarin.poc/member-v1";
-
-struct Member {
-    signer: DualAuthor,
-    root: Option<DualAuthor>,
-    encryption: String,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Selection {
-    op: String,
-    relationship: String,
-    nonce: String,
-}
-
-impl Member {
-    fn respond(self, state: &DirectoryState, input: &[u8]) -> Result<Value> {
-        let Selection {
-            op,
-            relationship,
-            nonce,
-        } = crate::wire::parse(input)?;
-        if op != "select"
-            || decode(&nonce)?.len() != 32
-            || relationship.len() != 36
-            || !relationship.bytes().enumerate().all(|(i, b)| {
-                if matches!(i, 8 | 13 | 18 | 23) {
-                    b == b'-'
-                } else {
-                    b.is_ascii_digit() || (b'a'..=b'f').contains(&b)
-                }
-            })
-        {
-            return Err(Error::Invalid);
-        }
-        let action = if self.root.is_some() {
-            "enroll"
-        } else {
-            "activate"
-        };
-        let signing = self.signer.public();
-        let data = (
-            MEMBER_PROFILE,
-            action,
-            &relationship,
-            &nonce,
-            &state.root,
-            &signing,
-            &self.encryption,
-        );
-        let proof = self.signer.sign(&data)?;
-        let certificate = self
-            .root
-            .map(|key| key.sign(&(MEMBER_PROFILE, "certify", &data)))
-            .transpose()?;
-        Ok(
-            json!({"nonce":nonce,"root":state.root,"signing":signing,"encryption":self.encryption,
-                  "proof":proof,"certificate":certificate}),
-        )
-    }
 }
 
 pub struct Session {

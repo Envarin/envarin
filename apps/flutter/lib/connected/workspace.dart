@@ -1,0 +1,258 @@
+import 'dart:math';
+import 'package:envarin_crypto/account.dart';
+import 'auth.dart';
+
+part 'access.dart';
+
+String _identifier() {
+  final random = Random.secure();
+  final bytes = List.generate(16, (_) => random.nextInt(256));
+  bytes[6] = bytes[6] & 15 | 64;
+  bytes[8] = bytes[8] & 63 | 128;
+  return [
+    for (var i = 0; i < 16; i++)
+      '${[4, 6, 8, 10].contains(i) ? "-" : ""}${bytes[i].toRadixString(16).padLeft(2, "0")}',
+  ].join();
+}
+
+String id(dynamic value) {
+  if (value is! String ||
+      !RegExp(r'^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$').hasMatch(value))
+    throw const FormatException();
+  return value;
+}
+
+class ConnectedWorkspace {
+  final Api api;
+  Account? _keys;
+  Json? membership;
+  String? device, _fingerprint;
+  final _verified = <String, String>{};
+  ConnectedWorkspace(this.api);
+
+  void lock() {
+    _keys?.close();
+    _keys = null;
+    membership = null;
+    device = null;
+    _fingerprint = null;
+    _verified.clear();
+  }
+
+  void close() {
+    lock();
+    api.close();
+  }
+
+  Future<List<Json>> _list(String path, {bool selected = true}) async =>
+      (await api.request(
+                'GET',
+                '/v1/$path',
+                relationship: selected ? relationship : null,
+              )
+              as List)
+          .cast<Json>();
+  String get relationship => id(membership!['id']);
+  String get organization => id(membership!['organizationId']);
+  Future<List<Json>> memberships() => _list('me', selected: false);
+  Future<List<Json>> invitations() => _list('admin/joins', selected: false);
+  Future<Json> who() async =>
+      await api.request('GET', '/v1/admin/account') as Json;
+  Future<Json> register(
+    String name,
+    String pin, {
+    String? invitation,
+    bool personal = false,
+  }) async {
+    if (personal && invitation != null) throw const FormatException();
+    final path = personal
+        ? 'personal'
+        : invitation == null
+        ? 'organizations'
+        : 'joins/${id(invitation)}';
+    return await api.request(
+          'POST',
+          '/v1/admin/$path',
+          data: {'name': name, 'rootPin': pin},
+        )
+        as Json;
+  }
+
+  Future<void> select(
+    Json member,
+    String file,
+    String password, {
+    String? rootPassword,
+  }) async {
+    lock();
+    final rel = id(member['id']);
+    final keys = await Account.open();
+    try {
+      final purpose = rootPassword == null ? 'activate' : 'enroll';
+      final challenge = await api.request(
+        'POST',
+        '/v1/me/$rel/challenges/$purpose',
+      );
+      final signed = keys.prove(
+        file,
+        member['rootPin'],
+        rel,
+        challenge['nonce'],
+        password,
+        rootPassword: rootPassword,
+      );
+      final selection = await api.request(
+        'POST',
+        '/v1/me/$rel/select',
+        data: signed['proof'],
+      );
+      if (selection['relationship'] != rel ||
+          selection['fingerprint'] != signed['fingerprint'])
+        throw const Failure(403);
+      device = id(selection['device']);
+      _fingerprint = signed['fingerprint'];
+      membership = member;
+      _keys = keys;
+    } catch (_) {
+      keys.close();
+      rethrow;
+    }
+  }
+
+  Future<dynamic> _request(String verb, String path, [Json? data]) =>
+      api.request(verb, '/v1/$path', relationship: relationship, data: data);
+  Future<List<Json>> projects() => _list('admin/projects');
+  Future<List<Json>> devices() =>
+      _list('me/$relationship/devices', selected: false);
+  Future<void> revoke(String target) async {
+    await api.request('DELETE', '/v1/me/$relationship/devices/${id(target)}');
+    if (device == target) lock();
+  }
+
+  Future<List<Json>> members() =>
+      _list('admin/organizations/$organization/members');
+  Future<void> invite(String subject) => _request(
+    'POST',
+    'admin/organizations/$organization/invitations',
+    {'subject': id(subject)},
+  );
+  Future<void> suspend(String member) => _request(
+    'DELETE',
+    'admin/organizations/$organization/members/${id(member)}',
+  );
+  Future<String> createProject(String name) async => id(
+    (await _request('POST', 'admin/organizations/$organization/projects', {
+      'name': name,
+    }))['id'],
+  );
+  Future<List<Json>> environments(String project) =>
+      _list('admin/projects/${id(project)}/environments');
+  Future<String> createEnvironment(String project, String name) async => id(
+    (await _request('POST', 'admin/projects/${id(project)}/environments', {
+      'name': name,
+    }))['id'],
+  );
+  Future<List<Json>> sets(String project) =>
+      _list('sets/projects/${id(project)}');
+  Future<String> createSet(String project, String title) async {
+    final set = _identifier();
+    final packet = _keys!.config({
+      'type': 'new',
+      'project': id(project),
+      'set': set,
+      'title': title,
+    });
+    final result = await _request(
+      'POST',
+      'sets/projects/$project/$set',
+      packet,
+    );
+    if (result['set'] != set || result['revision'] != 1)
+      throw const Failure(409);
+    return set;
+  }
+
+  Future<Json> head(String project, String set, {int? revision}) async {
+    final doc = await _request('GET', 'sets/${id(set)}') as Json;
+    if (doc['set'] != set ||
+        doc['project'] != project ||
+        revision != null && doc['revision'] != revision)
+      throw const Failure(409);
+    return doc;
+  }
+
+  Json _show(Json doc, String env, {String? entry}) => _keys!.config({
+    'type': 'show',
+    'head': doc,
+    'environment': env == 'base' ? env : id(env),
+    'reveal': entry != null,
+  }, revealEntry: entry);
+  Json view(Json doc, String env) => _show(doc, env);
+  Future<String> reveal(Json doc, String env, String entry) async {
+    final fresh = await head(
+      doc['project'],
+      doc['set'],
+      revision: doc['revision'],
+    );
+    return _show(fresh, env, entry: entry)['value'];
+  }
+
+  Future<Json> edit(Json doc, Json change, String message) async {
+    final set = id(doc['set']);
+    final project = id(doc['project']);
+    final fresh = await head(project, set, revision: doc['revision']);
+    final peers = await _list('sets/$set/peers');
+    final batch = _keys!.config({
+      'type': 'edit',
+      'head': fresh,
+      'peers': peers,
+      'change': change,
+    });
+    // Validation diagnostics can contain local fields. Only signed batches go on the wire.
+    if (batch['status'] == 'blocked' ||
+        batch['updates'] is! Map ||
+        batch['signature'] == null)
+      throw const Failure(422);
+    try {
+      return await _request('PUT', 'sets/$set', batch) as Json;
+    } on Failure catch (error) {
+      if (error.status != 428 || error.policy == null) rethrow;
+      final policy = error.policy!;
+      final immediate = (policy['requirements'] as Map).isEmpty;
+      if (!immediate && message.trim().isEmpty) throw const Failure(428);
+      final reviewers = <Json>[];
+      for (final row in policy['reviewers']) {
+        final invitation = id(row['invitation']);
+        final record = await _request('GET', 'access/$invitation');
+        if (record['binding'][3] != invitation) throw const Failure(409);
+        reviewers.add({
+          'access': {'record': record, 'expected': row['code']},
+          'mandate': row['mandate'],
+        });
+      }
+      final notes = _keys!.config({
+        'type': 'governance',
+        'request': {
+          'action': 'write',
+          'id': _identifier(),
+          'project': project,
+          'set': set,
+          'scope': batch['scope'],
+          'digest': batch['digest'],
+          'stamp': policy['stamp'],
+          'revisions': {
+            for (final update in (batch['updates'] as Json).entries)
+              update.key: update.value['context'][2],
+          },
+          'requirements': policy['requirements'],
+          'message': immediate ? '' : message,
+          'reviewers': reviewers,
+          if (batch.containsKey('agents'))
+            'organization': policy['organization'],
+        },
+      });
+      return await _request('PUT', 'sets/$set', {...batch, 'governance': notes})
+          as Json;
+    }
+  }
+}

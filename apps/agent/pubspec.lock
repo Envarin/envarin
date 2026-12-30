@@ -31,6 +31,13 @@ packages:
       relative: true
     source: path
     version: "0.0.0"
+  envarin_formats:
+    dependency: transitive
+    description:
+      path: "../../packages/formats"
+      relative: true
+    source: path
+    version: "0.0.0"
   ffi:
     dependency: transitive
     description:

@@ -1,0 +1,351 @@
+//! Shared vault records and membership proofs for file and in-memory clients.
+use super::*;
+use aes_gcm::{
+    Aes256Gcm, KeyInit,
+    aead::{Aead, Payload},
+};
+use argon2::{Algorithm, Argon2, Params, Version};
+use std::collections::BTreeMap;
+use zeroize::Zeroizing;
+pub(super) const FORMAT: &str = "envarin.poc/vault-v1/argon2id-19-m65536-t3-p4/aes256gcm";
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Locked {
+    pub(super) format: String,
+    salt: [u8; 16],
+    pub(super) nonce: [u8; 12],
+    ciphertext: String,
+}
+
+fn derive(unlock: &[u8], salt: &[u8]) -> Result<Zeroizing<[u8; 32]>> {
+    if !(16..=1024).contains(&unlock.len()) {
+        return Err(Error::Denied);
+    }
+    let params = Params::new(65536, 3, 4, Some(32)).map_err(|_| Error::Invalid)?;
+    let mut key = Zeroizing::new([0; 32]);
+    Argon2::new(Algorithm::Argon2id, Version::V0x13, params)
+        .hash_password_into(unlock, salt, key.as_mut())
+        .map_err(|_| Error::Denied)?;
+    Ok(key)
+}
+impl Locked {
+    pub(super) fn encrypt(unlock: &[u8], scope: &impl Serialize, plaintext: &[u8]) -> Result<Self> {
+        let salt = *random()?;
+        let nonce = *random::<12>()?;
+        let key = derive(unlock, &salt)?;
+        let cipher = Aes256Gcm::new_from_slice(key.as_ref()).map_err(|_| Error::Invalid)?;
+        let aad = bytes(&(FORMAT, scope, salt))?;
+        let sealed = cipher
+            .encrypt(
+                &nonce.into(),
+                Payload {
+                    msg: plaintext,
+                    aad: &aad,
+                },
+            )
+            .map_err(|_| Error::Denied)?;
+        Ok(Self {
+            format: FORMAT.into(),
+            salt,
+            nonce,
+            ciphertext: encode(sealed),
+        })
+    }
+    pub(super) fn decrypt(&self, unlock: &[u8], scope: &impl Serialize) -> Result<Secret> {
+        if self.format != FORMAT {
+            return Err(Error::Invalid);
+        }
+        let key = derive(unlock, &self.salt)?;
+        let cipher = Aes256Gcm::new_from_slice(key.as_ref()).map_err(|_| Error::Invalid)?;
+        let aad = bytes(&(FORMAT, scope, self.salt))?;
+        cipher
+            .decrypt(
+                &self.nonce.into(),
+                Payload {
+                    msg: &decode(&self.ciphertext)?,
+                    aad: &aad,
+                },
+            )
+            .map(Zeroizing::new)
+            .map_err(|_| Error::Denied)
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Entry {
+    pub(super) signing: PublicKeys,
+    pub(super) encryption: String,
+    pub(super) added: u64,
+    pub(super) revoked: Option<u64>,
+}
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct DirectoryState {
+    pub(super) root: PublicKeys,
+    pub(super) role: Role,
+    pub(super) revision: u64,
+    pub(super) devices: BTreeMap<String, Entry>,
+}
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct DirectoryFile {
+    pub(super) body: DirectoryState,
+    pub(super) signature: Signatures,
+}
+// This profile cannot sign arbitrary payloads or process-v2 operations.
+const MEMBER_PROFILE: &str = "envarin.poc/member-v1";
+
+pub(super) struct Member {
+    pub(super) signer: DualAuthor,
+    pub(super) root: Option<DualAuthor>,
+    pub(super) encryption: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Selection {
+    op: String,
+    relationship: String,
+    pub(super) nonce: String,
+}
+
+impl Member {
+    pub(super) fn respond(self, state: &DirectoryState, input: &[u8]) -> Result<Value> {
+        let Selection {
+            op,
+            relationship,
+            nonce,
+        } = crate::wire::parse(input)?;
+        if op != "select"
+            || decode(&nonce)?.len() != 32
+            || relationship.len() != 36
+            || !relationship.bytes().enumerate().all(|(i, b)| {
+                if matches!(i, 8 | 13 | 18 | 23) {
+                    b == b'-'
+                } else {
+                    b.is_ascii_digit() || (b'a'..=b'f').contains(&b)
+                }
+            })
+        {
+            return Err(Error::Invalid);
+        }
+        let action = if self.root.is_some() {
+            "enroll"
+        } else {
+            "activate"
+        };
+        let signing = self.signer.public();
+        let data = (
+            MEMBER_PROFILE,
+            action,
+            &relationship,
+            &nonce,
+            &state.root,
+            &signing,
+            &self.encryption,
+        );
+        let proof = self.signer.sign(&data)?;
+        let certificate = self
+            .root
+            .map(|key| key.sign(&(MEMBER_PROFILE, "certify", &data)))
+            .transpose()?;
+        Ok(
+            json!({"nonce":nonce,"root":state.root,"signing":signing,"encryption":self.encryption,
+                  "proof":proof,"certificate":certificate}),
+        )
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Bundle {
+    directory: DirectoryFile,
+    label: String,
+    device: Locked,
+    root: Option<Locked>,
+}
+
+#[derive(Default)]
+pub(crate) struct Account(Option<(project::Holder, PublicKeys)>);
+
+#[derive(Deserialize)]
+#[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
+enum Action {
+    Create {
+        password: String,
+        root_password: String,
+    },
+    Select {
+        bundle: String,
+        pin: String,
+        password: String,
+        root_password: Option<String>,
+        relationship: String,
+        nonce: String,
+    },
+    Project {
+        request: Value,
+    },
+    Config {
+        operation: Value,
+        reveal_entry: Option<String>,
+    },
+}
+
+fn root_scope() -> impl Serialize {
+    (FORMAT, PROFILE, Role::Member, "root")
+}
+fn device_scope(pin: &str, label: &str) -> impl Serialize {
+    (FORMAT, PROFILE, Role::Member, "device", pin, label)
+}
+
+impl Account {
+    pub(crate) fn call(&mut self, input: Value) -> Result<Value> {
+        match serde_json::from_value(input).map_err(|_| Error::Invalid)? {
+            Action::Create {
+                password,
+                root_password,
+            } => {
+                self.0 = None;
+                let password = Zeroizing::new(password);
+                let root_password = Zeroizing::new(root_password);
+                if password == root_password {
+                    return Err(Error::Denied);
+                }
+                let seed = random::<64>()?;
+                let key = DualAuthor::from_seeds(seed.as_slice())?;
+                let root =
+                    Locked::encrypt(root_password.as_bytes(), &root_scope(), seed.as_slice())?;
+                let pin = fingerprint(&key.public())?;
+                let label = "flutter";
+                let seeds = random::<96>()?;
+                let entry = Entry {
+                    signing: DualAuthor::from_seeds(&seeds[..64])?.public(),
+                    encryption: Device::from_seed(&seeds[64..])?.public(),
+                    added: 2,
+                    revoked: None,
+                };
+                let device = Locked::encrypt(
+                    password.as_bytes(),
+                    &device_scope(&pin, label),
+                    seeds.as_slice(),
+                )?;
+                let body = DirectoryState {
+                    role: Role::Member,
+                    root: key.public(),
+                    revision: 2,
+                    devices: BTreeMap::from([(label.to_owned(), entry)]),
+                };
+                let signature = key.sign(&(FORMAT, "directory", &body))?;
+                let bundle = json!({"directory":DirectoryFile{body,signature},"label":label,"device":device,"root":root});
+                Ok(json!({"pin":pin,"bundle":bundle.to_string()}))
+            }
+            Action::Select {
+                bundle,
+                pin,
+                password,
+                root_password,
+                relationship,
+                nonce,
+            } => {
+                self.0 = None;
+                let password = Zeroizing::new(password);
+                let root_password = root_password.map(Zeroizing::new);
+                let Bundle {
+                    directory,
+                    label,
+                    device,
+                    root,
+                } = crate::wire::parse(bundle.as_bytes())?;
+                let state = directory.body;
+                if state.role != Role::Member || fingerprint(&state.root)? != pin {
+                    return Err(Error::Recipient);
+                }
+                check_both(
+                    &state.root,
+                    &(FORMAT, "directory", &state),
+                    &directory.signature,
+                )?;
+                let entry = state
+                    .devices
+                    .get(&label)
+                    .filter(|e| e.revoked.is_none())
+                    .ok_or(Error::Denied)?;
+                let seeds = device.decrypt(password.as_bytes(), &device_scope(&pin, &label))?;
+                if seeds.len() != 96 {
+                    return Err(Error::Denied);
+                }
+                let holder = project::Holder(
+                    DualAuthor::from_seeds(&seeds[..64])?,
+                    Device::from_seed(&seeds[64..])?,
+                );
+                if entry.signing != holder.0.public() || entry.encryption != holder.1.public() {
+                    return Err(Error::Recipient);
+                }
+                let root = if let Some(password) = root_password {
+                    let signer = DualAuthor::from_seeds(
+                        &root
+                            .ok_or(Error::Denied)?
+                            .decrypt(password.as_bytes(), &root_scope())?,
+                    )?;
+                    if signer.public() != state.root {
+                        return Err(Error::Recipient);
+                    }
+                    Some(signer)
+                } else {
+                    None
+                };
+                let member = Member {
+                    signer: DualAuthor::from_seeds(&seeds[..64])?,
+                    root,
+                    encryption: entry.encryption.clone(),
+                };
+                let proof = member.respond(
+                    &state,
+                    &bytes(&json!({"op":"select","relationship":relationship,"nonce":nonce}))?,
+                )?;
+                let fingerprint = fingerprint(&(&entry.signing, &entry.encryption))?;
+                self.0 = Some((holder, state.root));
+                Ok(json!({"proof":proof,"fingerprint":fingerprint}))
+            }
+            Action::Project { request } => {
+                let (holder, root) = self.0.as_ref().ok_or(Error::Denied)?;
+                // Never route config through this path. Single-entry reveal is
+                // enforced by the separate, restricted Config operation below.
+                match request["op"].as_str() {
+                    Some("seed" | "review" | "verify" | "approve" | "provision" | "receive") => {
+                        holder.request(&bytes(&request)?, root)
+                    }
+                    _ => Err(Error::Denied),
+                }
+            }
+            Action::Config {
+                operation,
+                reveal_entry,
+            } => {
+                let (holder, root) = self.0.as_ref().ok_or(Error::Denied)?;
+                match operation["type"].as_str() {
+                    Some("show" | "read")
+                        if operation["reveal"] == json!(reveal_entry.is_some()) => {}
+                    Some("edit" | "new" | "governance" | "share") if reveal_entry.is_none() => (),
+                    _ => return Err(Error::Denied),
+                }
+                let view =
+                    holder.request(&bytes(&json!({"op":"config","operation":operation}))?, root)?;
+                if let Some(id) = reveal_entry {
+                    let value = view["entries"]
+                        .as_array()
+                        .and_then(|rows| {
+                            rows.iter().find(|r| r["id"] == id && r["kind"] == "secret")
+                        })
+                        .and_then(|r| r["value"].as_str())
+                        .ok_or(Error::Denied)?;
+                    return Ok(json!({"value":value}));
+                }
+                Ok(view)
+            }
+        }
+    }
+}

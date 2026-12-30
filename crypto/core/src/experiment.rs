@@ -125,6 +125,8 @@ struct Active {
 }
 
 pub struct Peer {
+    account: Mutex<crate::scenario::portable::Account>,
+    session: Mutex<crate::session::Session>,
     active: Mutex<Option<Active>>,
     enrollment: Enrollment,
     writer: Author,
@@ -152,6 +154,8 @@ impl Peer {
         let certificate = identity.sign(&(PROFILE, "enroll", &directory))?;
         Ok(Self {
             active: Mutex::new(None),
+            account: Mutex::default(),
+            session: Mutex::default(),
             enrollment: Enrollment {
                 directory,
                 certificate,
@@ -422,6 +426,12 @@ fn provision(
 #[derive(Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 enum Request {
+    Account {
+        input: Value,
+    },
+    Session {
+        input: crate::session::Action,
+    },
     Enroll {},
     Publish {
         target: Enrollment,
@@ -443,6 +453,16 @@ enum Request {
 pub fn dispatch(peer: &Peer, input: &str) -> Result<String> {
     let request: Request = crate::wire::parse(input.as_bytes())?;
     let response = match request {
+        Request::Account { input } => peer
+            .account
+            .lock()
+            .map_err(|_| Error::Invalid)?
+            .call(input)?,
+        Request::Session { input } => peer
+            .session
+            .lock()
+            .map_err(|_| Error::Invalid)?
+            .call(input)?,
         Request::Enroll {} => json!({"enrollment":peer.enrollment,"pin":peer.pin()?}),
         Request::Publish { target, pin } => {
             let store = peer.publish(&target, &pin)?;
