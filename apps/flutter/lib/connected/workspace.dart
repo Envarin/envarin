@@ -9,6 +9,8 @@ import 'auth.dart';
 part 'access.dart';
 part 'agent_workspace.dart';
 part 'change_workspace.dart';
+part 'history_workspace.dart';
+part 'reference_workspace.dart';
 
 String _identifier() {
   final random = Random.secure();
@@ -228,19 +230,8 @@ class ConnectedWorkspace {
     return _show(fresh, env, entry: entry)['value'];
   }
 
-  Future<Json> edit(Json doc, Json change, String message) async {
-    final set = id(doc['set']);
-    final project = id(doc['project']);
-    final fresh = await head(project, set, revision: doc['revision']);
-    final peers = await _list('sets/$set/peers');
-    final batch = _keys!.config({
-      'type': 'edit',
-      'head': fresh,
-      'peers': peers,
-      'change': change,
-    });
-    return _publishBatch(set, project, batch, message);
-  }
+  Future<Json> edit(Json doc, Json change, String message) async =>
+      submitPrepared(await prepareEdit(doc, change), message);
 
   Future<Json> _publishBatch(
     String set,

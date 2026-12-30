@@ -20,7 +20,7 @@ The launcher builds the clients using a temporary environment file. It serves th
 4. **Members** lets owners invite a Keycloak subject or suspend a member. The recipient can accept from **Relationships**. A membership alone does not grant an owner’s project keys. **Devices** lists enrolled devices and permits revocation. Revocation does not erase existing copies.
 5. The local session ends on expiry, explicit exit or reload. The Keycloak browser session can remain active. Sign in again and reselect your device. Each selected relationship is tied to one access token.
 
-The connected UI manages owner-held sets. It signs encrypted changes locally, detects stale revisions and can submit changes that require approval. Use the CLI for recipient change proposals, rollback, references, compare/export workflows and additional device creation. A fresh device does not automatically acquire another device’s encrypted sets. Back up the encrypted file and both passwords separately before relying on an identity. This preview has no lost-device recovery UI.
+The connected UI manages owner-held sets. It signs encrypted changes locally, detects stale revisions and can submit changes that require approval. Use the CLI for recipient change proposals, exports and additional device creation. A fresh device does not automatically acquire another device’s encrypted sets. Back up the encrypted file and both passwords separately before relying on an identity. This preview has no lost-device recovery UI.
 
 ### Share an environment with a deployment partner
 
@@ -53,6 +53,30 @@ Use matching client and server builds. This workflow is available in the connect
 7. Use **Cancel change** to withdraw a pending request. A rejected, cancelled or stale request needs a new submission and fresh approvals. The owner sees the latest 100 governed submissions affecting the selected set. Immediate edits are outside this history.
 
 See the [change control protocol](../../protocol/change-control.md) for signing, authorization and trust limits.
+
+### Compare revisions and roll back a set
+
+Use **History** on the connected owner device. Open a project and select the set to inspect. Deploy matching client and server builds. The existing V20 database needs no new migration.
+
+1. Choose a revision and environment on each side under **Compare configurations**. Compare two environments at the same revision, two versions of one environment or any combination in this set. **Swap sides** reverses the direction. Turn off **Differences only** to show matching entries.
+2. The local Rust engine compares effective entries by name and returns change labels and origin information. Both configuration and secret values remain hidden in this view. A rename appears as removal and addition. **Source changed** means the value matches but the origin, entry identity or reference revision changed. Set-wide flags cover changes to entries, links, defaults, schemas, Agent assignments and the title, even when the selected environments look identical.
+3. **Revision history** includes immediate edits and published changes. **Compare to active** uses the environment on the right. **Verified** means the owner device checked the revision packet and its chain back from the active revision. Older selections fetch intermediate packets on first use. The server supplies timestamps. A valid chain alone cannot detect replay of an entire older history. **Change details** opens a linked published note where available.
+4. Choose **Preview rollback** on an earlier revision. It covers the whole set, across all environments, regardless of the comparison selectors. Review each affected set and expand the environment groups. Base changes also apply to environments that inherit those entries. Current schemas, Agent bindings and reference defaults remain in effect. Live references resolve against current sources. The resulting effective values can differ from the historical snapshot.
+5. Check that restoring earlier credentials is safe. A previously valid secret may have been retired at its provider. Rollback does not restore provider state, revoked grants or deployments. Current sharing rules can deliver older credentials to active recipients. Include the source revision in the message for reviewers, without including configuration names or values.
+6. Confirm the impact and choose **Submit rollback**. Immediate and message-only policies can publish at once. Approval policies create a request in **Changes** while the existing revision stays active. After publication check **Recipient access** and **Agents**. If the set or a dependency changes in the meantime, refresh and prepare a new preview.
+
+### Share settings across services
+
+Use **References** on the connected owner device. Start with two sets under the same project and select the consuming set and a named environment. Base config is resolved at the source. Each environment has its own graph.
+
+1. Choose **Add reference**. Select **Whole set** to include all effective variables, optionally with a prefix. Check each secret you intend to share. A new secret stays excluded until you select it explicitly. Use **Single entry** to add one variable or secret under an optional alias. Every subsequent hop needs its own secret selection.
+2. Keep **Environment default**, choose **Live** to follow changes, or choose **Pinned** to select a specific source revision. The initial default is pinned. Changing the environment default can affect inherited references across the entire project. Switching an individual reference back to the default resolves it against the current source.
+3. Review the impact before submitting. Look at the names and origins of affected entries and the new revision for each set. Values stay hidden. Current approval and sharing policies apply. Check who can read the receiving set before including a secret. Removing a reference cannot recall a copy already delivered.
+4. Select a graph node to inspect its sources. Solid arrows indicate live references and dashed arrows indicate pins. **All sets** includes unrelated services. An imported revision can be older than the source even on a live link when the selected inputs have not changed. The graph shows possible paths. The preview shows the actual revision changes.
+5. Under **Sources**, expand a link to override or exclude an input or resume inheritance. Use the mode button to change the update mode or move a pin. Remove a link to discard its imported entries and their overrides. A required downstream selection can block removal. Update that consumer first.
+6. In **Configuration**, edit a shared variable. If other sets advance, review the impact and submit the changes together. Follow pending requests under **Changes**. Refresh and review again if another edit made the preview stale. Publish deployments separately.
+
+See [reference resolution](../../protocol/references-v1.md) for permissions, history, size limits and consistency checks.
 
 ### Sharing policy
 

@@ -4,6 +4,7 @@ mod agent;
 #[cfg(unix)]
 pub(crate) use agent::trust::process as agent_request;
 mod ci;
+mod comparison;
 mod deployment;
 mod distribution;
 mod fleet;
@@ -504,6 +505,15 @@ struct Replacement {
 #[derive(Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 enum Command {
+    RevisionInfo {
+        head: Head,
+    },
+    Compare {
+        left: Head,
+        right: Box<Head>,
+        from: String,
+        to: String,
+    },
     Distribution {
         request: Box<distribution::Request>,
     },
@@ -553,6 +563,15 @@ enum Command {
         project: String,
         set: String,
         title: String,
+    },
+    ReferenceGraph {
+        head: Head,
+        peers: Vec<Head>,
+        environment: String,
+    },
+    ReferenceEntries {
+        head: Head,
+        environment: String,
     },
     References {
         head: Head,
@@ -613,6 +632,13 @@ pub(super) fn execute(operation: &Value, h: &Holder, root: &PublicKeys) -> Resul
 impl Command {
     fn execute(self, h: &Holder, root: &PublicKeys) -> Result<Value> {
         match self {
+            Self::RevisionInfo { head } => comparison::info(h, &head),
+            Self::Compare {
+                left,
+                right,
+                from,
+                to,
+            } => comparison::compare(h, &left, &right, &from, &to),
             Self::Distribution { request } => request.execute(h, root),
             Self::Rotation { request } => request.execute(h),
             Self::Inventory {
@@ -698,6 +724,14 @@ impl Command {
                     entries: BTreeMap::new(),
                 },
             ),
+            Self::ReferenceGraph {
+                head,
+                peers,
+                environment,
+            } => references::Graph::open(h, head, peers)?.describe(&environment),
+            Self::ReferenceEntries { head, environment } => {
+                head.open(h)?.reference_entries(&environment)
+            }
             Self::References {
                 head,
                 peers,
@@ -865,6 +899,64 @@ mod tests {
                 ("b".into(), entry("TOKEN", Kind::Secret)),
             ]),
         }
+    }
+
+    #[test]
+    fn comparisons_verify_scope_and_keep_values_inside_the_engine() -> Result<()> {
+        let owner = Holder(DualAuthor::new()?, Device::new()?);
+        let stranger = Holder(DualAuthor::new()?, Device::new()?);
+        let env = "33333333-3333-4333-8333-333333333333";
+        let mut doc = sample();
+        let first = Head {
+            project: "p".into(),
+            set: "s".into(),
+            revision: 1,
+            packet: serde_json::from_value(revision(&owner, "p", "s", 1, "initial", "edit", &doc)?)
+                .unwrap(),
+        };
+        let initial = comparison::compare(&owner, &first, &first, "base", env)?;
+        assert_eq!(initial["rows"][0]["status"], "same");
+        assert_eq!(initial["rows"][1]["status"], "removed");
+        doc.edit(Edit::Replace {
+            entry: "b".into(),
+            environment: "base".into(),
+            value: "secret-marker".into(),
+        })?;
+        doc.edit(Edit::Replace {
+            entry: "a".into(),
+            environment: env.into(),
+            value: "base-HOST".into(),
+        })?;
+        let mut second = Head {
+            project: "p".into(),
+            set: "s".into(),
+            revision: 2,
+            packet: serde_json::from_value(first.next(&owner, &doc, "edit", false)?).unwrap(),
+        };
+        assert_eq!(
+            comparison::info(&owner, &second)?["parent"],
+            first.packet.digest()?
+        );
+        let diff = comparison::compare(&owner, &first, &second, "all", "all")?;
+        assert_eq!(diff["impact"]["base"][0]["status"], "changed");
+        assert_eq!(diff["impact"][env][0]["status"], "source");
+        for marker in [
+            "base-HOST",
+            "base-TOKEN",
+            "secret-marker",
+            "value",
+            "ciphertext",
+        ] {
+            assert!(!diff.to_string().contains(marker));
+        }
+        assert!(comparison::compare(&stranger, &first, &second, "base", "base").is_err());
+        second.set = "other".into();
+        assert!(comparison::compare(&owner, &first, &second, "base", "base").is_err());
+        second.set = "s".into();
+        second.packet.context[4] = "forged".into();
+        assert!(comparison::info(&owner, &second).is_err());
+        assert!(comparison::compare(&owner, &first, &second, "base", env).is_err());
+        Ok(())
     }
 
     #[test]

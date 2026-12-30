@@ -216,7 +216,8 @@ extension _Changes on _ConnectedState {
       code: code,
     );
     if (!mounted || session == null) return;
-    if (r == null && detail.revisions[doc!['set']] != item['revision'])
+    if ((page == PageId.history && detail.state != 'published') ||
+        (r == null && detail.revisions[doc!['set']] != item['revision']))
       throw const Failure(463);
     final operation = await showDialog<String>(
       context: context,

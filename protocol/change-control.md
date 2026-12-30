@@ -40,6 +40,14 @@ The API supplies vote totals and internal counts per environment. Those counts a
 
 The owner CLI and connected workspace also answer a policy challenge for immediate publication whenever a batch contains Agent inputs. Signing an empty policy requires no message. The server verifies the owner-certified rules and reviewer roster against its locked plan. It stores the manifest, policy, approvals and any required owner publication signature with the job. See [independent Agent verification](agent-v1.md#independent-governance-and-replay-checks) for the local quorum checks and checkpoint lifecycle.
 
+## Connected revision comparison and rollback
+
+The owner-only history index includes the revision digest, parent digest, source, timestamp and any matching published change. The client checks descending revision numbers, parent continuity and the initial marker. It authenticates the active packet and walks down to the requested revision using the signed packets. It retains a verification boundary for this selection. Reopened packets must still match their recorded digests. The server supplies timestamps and links to change records. Independent detection of a server presenting a complete older chain requires a separate trusted checkpoint or witness.
+
+The portable `revision_info` and `compare` operations use the same Rust engine on both platforms. Comparison requires two owner-authenticated snapshots of the same project and set. The result includes names and change classifications without plaintext values or value fingerprints. Historical comparisons use the materialized inputs at each revision. Rollback preview runs `restore` against the current graph first, then compares each proposed packet with its current parent. It reports Base and the affected environments with explicit declarations or references in either snapshot. Environments without declarations inherit applicable Base changes.
+
+The workspace submits the same encrypted batch that was previewed. Publication checks all parent digests under the graph lock. Rollback follows the existing all-environment edit protocol, including schema validation, review, Agent governance and post-publication grant delivery. Immediate rollbacks appear as owner edits. A governed note can identify the source revision. No historical permissions or Agent enrollments are reinstated.
+
 ## History and trust boundaries
 
 - `changes` lists the last 100 governed submissions affecting a set. Immediate edits remain visible in revision history. Pending submissions are immutable. Cancel and submit a replacement to change the message or content. A policy or reviewer roster change invalidates pending submissions for the holder graph.

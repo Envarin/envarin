@@ -54,6 +54,7 @@ pub(super) enum Change {
         source: String,
         mode: Mode,
         selection: Selection,
+        snapshot: Option<Box<Head>>,
     },
     Mode {
         reference: String,
@@ -91,6 +92,24 @@ fn active<'a>(
 }
 
 impl Document {
+    // The source picker needs identities and kinds, never the selected values.
+    pub(super) fn reference_entries(&self, env: &str) -> Result<Value> {
+        ensure(!env.is_empty() && env != "base")?;
+        let view = self.view(env, Some("config.read,secret.read"));
+        let mut entries: Vec<Value> = view["entries"]
+            .as_array()
+            .ok_or(Error::Invalid)?
+            .iter()
+            .map(|r| json!({"id":r["id"],"name":r["name"],"kind":r["kind"]}))
+            .collect();
+        entries.sort_by(|a, b| a["name"].as_str().cmp(&b["name"].as_str()));
+        Ok(json!({"entries": entries}))
+    }
+
+    pub(super) fn reference_environments(&self) -> impl Iterator<Item = &str> {
+        self.links.values().map(|link| link.environment.as_str())
+    }
+
     pub(super) fn has_reference(&self, env: &str) -> bool {
         active(&self.links, env).next().is_some()
     }
@@ -186,6 +205,26 @@ impl Document {
 }
 
 impl Link {
+    fn pin(
+        &mut self,
+        h: &Holder,
+        reference: &str,
+        snapshot: &Head,
+        heads: &BTreeMap<String, Head>,
+    ) -> Result<()> {
+        let current = heads.get(&self.source).ok_or(Error::Denied)?;
+        ensure(
+            snapshot.set == self.source
+                && snapshot.project == current.project
+                && snapshot.revision > 0
+                && snapshot.revision <= current.revision,
+        )?;
+        self.inputs = self.select(reference, &snapshot.open(h)?)?;
+        self.mode = Mode::Pinned;
+        self.revision = snapshot.revision;
+        Ok(())
+    }
+
     fn select(&self, reference: &str, source: &Document) -> Result<BTreeMap<String, Input>> {
         let mut inputs = BTreeMap::new();
         let mut selected = BTreeSet::new();
@@ -255,13 +294,14 @@ fn apply_change(graph: &mut Graph, h: &Holder, change: Change) -> Result<()> {
             source,
             mode,
             selection,
+            snapshot,
         } => {
             ensure(environment != "base" && !environment.is_empty() && source != *target)?;
             if let Selection::Set { prefix, .. } = &selection {
                 ensure(prefix.is_empty() || valid_name(prefix))?;
             }
             let id = format!("{:032x}", u128::from_le_bytes(*random()?));
-            let link = Link {
+            let mut link = Link {
                 environment,
                 source,
                 mode,
@@ -270,6 +310,10 @@ fn apply_change(graph: &mut Graph, h: &Holder, change: Change) -> Result<()> {
                 inputs: BTreeMap::new(),
                 overrides: BTreeMap::new(),
             };
+            if let Some(snapshot) = snapshot {
+                ensure(mode == Mode::Pinned)?;
+                link.pin(h, &id, &snapshot, &graph.heads)?;
+            }
             ensure(doc.links.insert(id, link).is_none())?;
         }
         Change::Mode { reference, mode } => {
@@ -282,15 +326,7 @@ fn apply_change(graph: &mut Graph, h: &Holder, change: Change) -> Result<()> {
             snapshot,
         } => {
             let link = doc.links.get_mut(&reference).ok_or(Error::Invalid)?;
-            let current = graph.heads.get(&link.source).ok_or(Error::Denied)?;
-            ensure(
-                snapshot.set == link.source
-                    && snapshot.project == current.project
-                    && snapshot.revision <= current.revision,
-            )?;
-            link.inputs = link.select(&reference, &snapshot.open(h)?)?;
-            link.mode = Mode::Pinned;
-            link.revision = snapshot.revision;
+            link.pin(h, &reference, &snapshot, &graph.heads)?;
         }
         Change::Remove { reference } => ensure(doc.links.remove(&reference).is_some())?,
         Change::Default { environment, mode } => {
@@ -465,6 +501,40 @@ impl Graph {
         }
         Ok(json!({"replaced":replaced,"heads":heads,"graph":graph}))
     }
+    pub(super) fn describe(&self, env: &str) -> Result<Value> {
+        let default = default_mode(&self.docs, env)?;
+        let mut sets = BTreeMap::new();
+        for (set, doc) in &self.docs {
+            let mut links = Vec::new();
+            for (id, link) in active(&doc.links, env) {
+                let source = self.heads.get(&link.source).ok_or(Error::Denied)?;
+                ensure(link.revision > 0 && link.revision <= source.revision)?;
+                let inputs: Vec<_> = link
+                    .inputs
+                    .iter()
+                    .map(|(key, input)| {
+                        let state = match link.overrides.get(key) {
+                            None => "reference",
+                            Some(None) => "excluded",
+                            Some(Some(_)) => "override",
+                        };
+                        json!({"id":key,"name":input.name,"kind":input.kind,"origin":state})
+                    })
+                    .collect();
+                links.push(json!({"id":id,"source":link.source,"selection":link.selection,
+                    "mode":link.mode,"effective":if link.mode==Mode::Inherit {default} else {link.mode},
+                    "revision":link.revision,"inputs":inputs}));
+            }
+            let head = &self.heads[set];
+            sets.insert(
+                set,
+                json!({"title":doc.title,"revision":head.revision,
+                "entries":doc.reference_entries(env)?["entries"],"references":links}),
+            );
+        }
+        Ok(json!({"default":default,"sets":sets}))
+    }
+
     pub(super) fn list(&self, env: &str) -> Result<Value> {
         let default = default_mode(&self.docs, env)?;
         let doc = &self.docs[&self.target];

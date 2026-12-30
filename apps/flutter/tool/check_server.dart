@@ -521,7 +521,61 @@ Future<void> exerciseAgent(
   final release = await owner.decideChange(ready, 'publish');
   check(release['distribution']['refreshed'] == 1 && await timeout() == '45');
   await denied(owner.decideChange(ready, 'publish'), 409);
+  final live = await owner.head(project, config);
+  await denied(recipient.history(live), 403);
+  final revisions = await owner.history(live);
+  check(
+    revisions.entries.length == 3 &&
+        revisions.at(3)['change_id'] == request['id'],
+  );
+  final diff = await owner.compareRevisions(
+    revisions,
+    (revision: 2, environment: env),
+    (revision: 3, environment: env),
+  );
+  check(
+    diff['rows'].single['status'] == 'changed' &&
+        !jsonEncode(diff).contains('"value"'),
+  );
+  final across = await owner.compareRevisions(
+    revisions,
+    (revision: 3, environment: 'base'),
+    (revision: 3, environment: env),
+  );
+  check(across['rows'].single['status'] == 'added');
+  await denied(owner.prepareRollback(revisions, 3), 409);
+  final rollback = await owner.prepareRollback(revisions, 2);
+  check(rollback.impact.single['impact'][env].single['status'] == 'changed');
+  await denied(owner.submitRollback(rollback, ''), 428);
+  final proposed = await owner.submitRollback(
+    rollback,
+    'Restore the previous timeout',
+  );
+  check(proposed['status'] == 'pending' && await timeout() == '45');
+  final restore = await review();
+  check(restore.scope == 'all' && restore.revisions[config] == '4');
+  await recipient.decideChange(restore, 'approve', reviewer: reviewer);
+  check(await timeout() == '45');
+  final releaseItem = (await owner.changes(config)).first;
+  final rolledBack = await owner.decideChange(
+    await owner.inspectChange(project, releaseItem),
+    'publish',
+  );
+  check(rolledBack['revision'] == 4 && await timeout() == '30');
+  await denied(owner.submitRollback(rollback, 'Stale preview'), 409);
+  final afterRollback = await owner.history(await owner.head(project, config));
+  final match = await owner.compareRevisions(
+    afterRollback,
+    (revision: 2, environment: env),
+    (revision: 4, environment: env),
+  );
+  check(
+    match['rows'].single['status'] == 'same' &&
+        afterRollback.verifiedThrough == 2 &&
+        afterRollback.at(3)['digest'] == revisions.at(3)['digest'],
+  );
   await owner.configureChanges(env, 'immediate');
+  await exerciseReferences(owner, recipient, project, env, reviewer, code);
   final first = await current();
   final added = await owner.enrollAgent(
     first,
@@ -612,4 +666,166 @@ Future<void> exerciseAgent(
   await denied(recipient.readShared(active, grant), 409);
   stdout.writeln('REVOKED');
   check(stdin.readLineSync() == 'STOPPED');
+}
+
+Future<void> exerciseReferences(
+  ConnectedWorkspace owner,
+  ConnectedWorkspace recipient,
+  String project,
+  String env,
+  Json reviewer,
+  String code,
+) async {
+  final source = await owner.createSet(project, 'Shared connection');
+  final api = await owner.createSet(project, 'API');
+  final worker = await owner.createSet(project, 'Worker');
+  Future<Json> current(String set) => owner.head(project, set);
+  Future<ReferenceGraph> graph(String set) async =>
+      owner.referenceGraph(await current(set), await owner.peers(set), env);
+  Future<List<Json>> rows(String set) async =>
+      (owner.view(await current(set), env)['entries'] as List).cast<Json>();
+  Future<Json> apply(String set, Json change, {int? version}) async {
+    final plan = await owner.prepareReference(
+      await graph(set),
+      change,
+      version: version,
+    );
+    return owner.submitPrepared(plan, 'Update reference');
+  }
+
+  await denied(recipient.peers(api), 403);
+  for (final kind in ['config', 'secret']) {
+    await owner.edit(await current(source), {
+      'action': 'add',
+      'kind': kind,
+      'environment': env,
+      'name': kind == 'config' ? 'PORT' : 'TOKEN',
+      'value': kind == 'config' ? '9000' : 'reference-private-marker',
+    }, '');
+  }
+  final shared = await graph(source);
+  check(!jsonEncode(shared.nodes).contains('reference-private-marker'));
+  final token = shared
+      .entries(source)
+      .singleWhere((r) => r['kind'] == 'secret')['id'];
+  final port = shared
+      .entries(source)
+      .singleWhere((r) => r['kind'] == 'config')['id'];
+  final include = <String, dynamic>{
+    'action': 'link',
+    'source': source,
+    'mode': 'live',
+    'selection': {'type': 'set', 'prefix': 'DB_', 'secrets': []},
+  };
+  await apply(api, include);
+  check((await rows(api)).single['name'] == 'DB_PORT');
+  await apply(api, {
+    'action': 'link',
+    'source': source,
+    'mode': 'inherit',
+    'selection': {
+      'type': 'entry',
+      'entry': token,
+      'kind': 'secret',
+      'alias': 'API_TOKEN',
+    },
+  });
+  final apiRows = await rows(api);
+  check(
+    apiRows.singleWhere((r) => r['name'] == 'API_TOKEN')['redacted'] == true,
+  );
+  final imported = apiRows.singleWhere((r) => r['name'] == 'DB_PORT')['id'];
+  await apply(worker, {
+    'action': 'link',
+    'source': api,
+    'mode': 'live',
+    'selection': {
+      'type': 'entry',
+      'entry': imported,
+      'kind': 'config',
+      'alias': 'WORKER_PORT',
+    },
+  });
+  final upstream = await graph(source);
+  check(upstream.consumers(liveOnly: true).containsAll([api, worker]));
+  await denied(
+    owner.prepareReference(upstream, {...include, 'source': worker}),
+    466,
+  );
+  final frozen = await owner.createSet(project, 'Pinned consumer');
+  final pinned = {
+    ...include,
+    'mode': 'pinned',
+    'selection': {
+      'type': 'entry',
+      'entry': port,
+      'kind': 'config',
+      'alias': null,
+    },
+  };
+  final pinnedGraph = await graph(frozen);
+  check(
+    (await owner.referenceEntries(pinnedGraph, source, 2)).single['name'] ==
+        'PORT',
+  );
+  await apply(frozen, pinned, version: 2);
+  final stale = await owner.prepareReference(await graph(frozen), {
+    'action': 'default',
+    'mode': 'live',
+  });
+  final update = await owner.prepareEdit(await current(source), {
+    'action': 'replace',
+    'entry': port,
+    'value': '9001',
+    'environment': env,
+  });
+  check(
+    update.impact.length == 3 && !jsonEncode(update.impact).contains('"9001"'),
+  );
+  await owner.submitPrepared(update, '');
+  check(
+    (await rows(worker)).single['value'] == '9001' &&
+        (await rows(frozen)).single['value'] == '9000',
+  );
+  await denied(owner.submitPrepared(stale, ''), 409);
+  final ref = (await graph(frozen)).links(frozen).single['id'];
+  await apply(frozen, {'action': 'pin', 'reference': ref}, version: 4);
+  check((await rows(frozen)).single['value'] == '9001');
+  await apply(frozen, {'action': 'mode', 'reference': ref, 'mode': 'inherit'});
+  await apply(frozen, {'action': 'default', 'mode': 'live'});
+  check((await graph(frozen)).links(frozen).single['effective'] == 'live');
+  final input = (await rows(frozen)).single['id'];
+  for (final action in ['replace', 'exclude', 'inherit']) {
+    await owner.edit(await current(frozen), {
+      'action': action,
+      'entry': input,
+      'environment': env,
+      if (action == 'replace') 'value': 'custom',
+    }, '');
+    final state = (await graph(
+      frozen,
+    )).links(frozen).single['inputs'].single['origin'];
+    check(
+      state ==
+          {
+            'replace': 'override',
+            'exclude': 'excluded',
+            'inherit': 'reference',
+          }[action],
+    );
+  }
+  check((await rows(frozen)).single['value'] == '9001');
+  await owner.configureChanges(env, 'approval', approvals: 1, set: frozen);
+  final pending = await apply(frozen, {'action': 'remove', 'reference': ref});
+  check(pending['status'] == 'pending' && (await rows(frozen)).isNotEmpty);
+  final review = await recipient.inspectChange(
+    project,
+    (await recipient.reviews(reviewer)).single,
+    reviewer: reviewer,
+    code: code,
+  );
+  await recipient.decideChange(review, 'approve', reviewer: reviewer);
+  final item = (await owner.changes(frozen)).first;
+  await owner.decideChange(await owner.inspectChange(project, item), 'publish');
+  check((await rows(frozen)).isEmpty);
 }

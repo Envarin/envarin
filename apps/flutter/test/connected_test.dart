@@ -23,6 +23,260 @@ void main() {
     sha256.convert(utf8.encode(jsonEncode([signing, bytes(1216)]))).bytes,
   );
   const testSet = '5a3f0590-ba32-4251-95ba-f21890ba1334';
+  testWidgets('graph separates live paths, pins and disconnected sets', (
+    tester,
+  ) async {
+    const frozen = 'c6065034-088a-49e7-9c2a-0e09613ae8b6';
+    const other = '4dd15f26-82bc-40d1-9877-469f14512bdd';
+    const nodes = <String, Json>{
+      subject: {'title': 'Shared', 'revision': 4, 'references': []},
+      testSet: {
+        'title': 'API',
+        'revision': 3,
+        'references': [
+          {'source': subject, 'effective': 'live'},
+        ],
+      },
+      frozen: {
+        'title': 'Worker',
+        'revision': 2,
+        'references': [
+          {'source': testSet, 'effective': 'pinned'},
+        ],
+      },
+      other: {'title': 'Unrelated', 'revision': 1, 'references': []},
+    };
+    expect(
+      () => dependencyLevels({
+        ...nodes,
+        subject: {
+          ...nodes[subject]!,
+          'references': [
+            {'source': frozen, 'effective': 'pinned'},
+          ],
+        },
+      }, nodes.keys),
+      throwsA(isA<Failure>()),
+    );
+    expect(downstream(nodes, subject), {testSet, frozen});
+    expect(downstream(nodes, subject, liveOnly: true), {testSet});
+    String? selected;
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: theme(),
+        home: Scaffold(
+          body: DependencyGraph(
+            nodes: nodes,
+            selected: subject,
+            onSelect: (v) => selected = v,
+          ),
+        ),
+      ),
+    );
+    await tester.tap(find.text('API'));
+    expect(selected, testSet);
+    expect(find.text('Unrelated'), findsNothing);
+    await tester.tap(find.text('All sets'));
+    await tester.pumpAndSettle();
+    expect(find.text('Unrelated'), findsOneWidget);
+  });
+  testWidgets(
+    'secrets require opt-in and selection resets on historical pins',
+    (tester) async {
+      tester.view.physicalSize = const Size(920, 1100);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetDevicePixelRatio);
+      addTearDown(tester.view.resetPhysicalSize);
+      const secret = {'id': subject, 'kind': 'secret', 'name': 'TOKEN'};
+      ReferenceChoice? choice;
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: theme(),
+          home: Scaffold(
+            body: Builder(
+              builder: (ctx) => TextButton(
+                onPressed: () async {
+                  choice = await showDialog<ReferenceChoice>(
+                    context: ctx,
+                    builder: (_) => ReferenceDialog(
+                      scope: 'API / Production',
+                      defaultMode: 'pinned',
+                      sources: const [testSet],
+                      nodes: const {
+                        testSet: {
+                          'title': 'Shared',
+                          'revision': 2,
+                          'entries': [secret],
+                        },
+                      },
+                      load: (s, v) async {
+                        expect(s, testSet);
+                        expect(v, 1);
+                        return [secret];
+                      },
+                    ),
+                  );
+                },
+                child: const Text('Open'),
+              ),
+            ),
+          ),
+        ),
+      );
+      Future<void> tap(String title) async {
+        await tester.tap(find.text(title).last);
+        await tester.pumpAndSettle();
+      }
+
+      await tap('Open');
+      await tap('Preview impact');
+      expect(choice!.change['selection']['secrets'], isEmpty);
+      await tap('Open');
+      await tap('TOKEN');
+      await tap('Preview impact');
+      expect(choice!.change['selection']['secrets'], [subject]);
+      await tap('Open');
+      await tap('TOKEN');
+      await tap('Environment default · Pinned');
+      await tap('Pinned');
+      await tap('Revision 2 · Current');
+      await tap('Revision 1');
+      await tap('Preview impact');
+      expect(choice!.version, 1);
+      expect(choice!.change['selection']['secrets'], isEmpty);
+      await tap('Open');
+      await tap('Whole set');
+      await tap('Single entry');
+      expect(
+        tester
+            .widget<FilledButton>(
+              find.widgetWithText(FilledButton, 'Preview impact'),
+            )
+            .onPressed,
+        isNull,
+      );
+      await tap('Source entry');
+      await tap('Secret  ·  TOKEN');
+      await tester.enterText(find.byType(TextFormField), 'WORKER_TOKEN');
+      await tap('Preview impact');
+      expect(choice!.change['selection'], {
+        'type': 'entry',
+        'entry': subject,
+        'kind': 'secret',
+        'alias': 'WORKER_TOKEN',
+      });
+    },
+  );
+  const origin = {'kind': 'secret', 'origin': 'override'};
+  const difference = {
+    'name': 'PRIVATE_TOKEN',
+    'before': origin,
+    'after': origin,
+    'status': 'changed',
+  };
+  const metadata = {'declarations': true};
+  testWidgets(
+    'comparison filters matches and reports where changes came from',
+    (tester) async {
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: theme(),
+          home: const Scaffold(
+            body: ComparisonView(
+              showMetadata: true,
+              result: {
+                'metadata': metadata,
+                'rows': [
+                  difference,
+                  {
+                    'name': 'SAME',
+                    'before': origin,
+                    'after': origin,
+                    'status': 'same',
+                  },
+                ],
+              },
+            ),
+          ),
+        ),
+      );
+      expect(find.text('Value changed'), findsOneWidget);
+      expect(find.text('PRIVATE_TOKEN'), findsOneWidget);
+      expect(find.text('SAME'), findsNothing);
+      await tester.tap(find.text('Differences only'));
+      await tester.pumpAndSettle();
+      expect(find.text('SAME'), findsOneWidget);
+    },
+  );
+  testWidgets(
+    'rollback previews dependents and requires explicit confirmation',
+    (tester) async {
+      tester.view.physicalSize = const Size(380, 780);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetDevicePixelRatio);
+      addTearDown(tester.view.resetPhysicalSize);
+      String? submitted;
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: theme(),
+          home: Scaffold(
+            body: Builder(
+              builder: (ctx) => TextButton(
+                onPressed: () async {
+                  submitted = await showDialog<String>(
+                    context: ctx,
+                    builder: (_) => const RollbackDialog(
+                      source: 2,
+                      active: 5,
+                      target: testSet,
+                      environments: {subject: 'Production'},
+                      impact: [
+                        {
+                          'title': 'Payments',
+                          'set': testSet,
+                          'revision': 6,
+                          'metadata': metadata,
+                          'impact': {
+                            subject: [difference],
+                          },
+                        },
+                        {
+                          'title': 'Dependent',
+                          'set': subject,
+                          'revision': 9,
+                          'metadata': metadata,
+                          'impact': <String, dynamic>{},
+                        },
+                      ],
+                    ),
+                  );
+                },
+                child: const Text('Open'),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.tap(find.text('Open'));
+      await tester.pumpAndSettle();
+      expect(find.text('Dependent  ·  Revision 9'), findsOneWidget);
+      expect(find.text('Restore revision 2 as revision 6'), findsOneWidget);
+      final submit = find.widgetWithText(FilledButton, 'Submit rollback');
+      expect(tester.widget<FilledButton>(submit).onPressed, isNull);
+      await tester.ensureVisible(find.byType(TextFormField));
+      await tester.enterText(
+        find.byType(TextFormField),
+        'Restore prior settings',
+      );
+      await tester.ensureVisible(find.byType(Checkbox));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byType(Checkbox));
+      await tester.pumpAndSettle();
+      await tester.tap(submit);
+      await tester.pumpAndSettle();
+      expect(submitted, 'Restore prior settings');
+    },
+  );
   const signedNote = <String, dynamic>{
     'change': subject,
     'set': testSet,
@@ -880,6 +1134,54 @@ void main() {
     });
     expect(jsonEncode(batch), isNot(contains('TEST_MARKER')));
     expect(jsonEncode(batch), isNot(contains('synthetic-value')));
+    final rev2 = head(batch['updates'][set], 2);
+    final compare = reopened.config({
+      'type': 'compare',
+      'left': head(packet, 1),
+      'right': rev2,
+      'from': 'base',
+      'to': 'base',
+    });
+    expect(compare['rows'].single['status'], 'added');
+    expect(jsonEncode(compare), isNot(contains('synthetic-value')));
+    final info = reopened.config({'type': 'revision_info', 'head': rev2});
+    expect(info['parent'], batch['previous'][set]);
+    final restore = reopened.config({
+      'type': 'restore',
+      'head': rev2,
+      'peers': [],
+      'snapshot': head(packet, 1),
+    });
+    expect(restore['scope'], 'all');
+    final prospective = head(restore['updates'][set], 3);
+    final impact = reopened.config({
+      'type': 'compare',
+      'left': rev2,
+      'right': prospective,
+      'from': 'all',
+      'to': 'all',
+    });
+    expect(impact['impact']['base'].single['status'], 'removed');
+    expect(jsonEncode(impact), isNot(contains('synthetic-value')));
+    expect(
+      () => reopened.config({
+        'type': 'restore',
+        'head': rev2,
+        'peers': [],
+        'snapshot': rev2,
+      }),
+      throwsStateError,
+    );
+    expect(
+      () => reopened.config({
+        'type': 'compare',
+        'left': rev2,
+        'right': prospective,
+        'from': 'base',
+        'to': 'base',
+      }, revealEntry: 'unexpected'),
+      throwsStateError,
+    );
     final show = {
       'type': 'show',
       'head': head(batch['updates'][set], 2),
@@ -914,6 +1216,71 @@ void main() {
     });
     expect(() => loadPolicy(set), throwsStateError);
     final row = reopened.config(show)['entries'].single;
+    final inherit = reopened.config({
+      'type': 'edit',
+      'head': rev2,
+      'peers': [],
+      'change': {
+        'action': 'inherit',
+        'entry': row['id'],
+        'environment': relation,
+      },
+    });
+    final source = head(inherit['updates'][set], 3);
+    final consumer = reopened.config({
+      'type': 'new',
+      'project': project,
+      'set': testSet,
+      'title': 'Consumer',
+    });
+    final link = reopened.config({
+      'type': 'reference',
+      'head': {...head(consumer, 1), 'set': testSet},
+      'peers': [source],
+      'change': {
+        'action': 'link',
+        'source': set,
+        'environment': relation,
+        'mode': 'live',
+        'selection': {
+          'type': 'set',
+          'secrets': [row['id']],
+          'prefix': 'UP_',
+        },
+      },
+    });
+    final linked = {...head(link['updates'][testSet], 2), 'set': testSet};
+    final inspect = {
+      'type': 'reference_graph',
+      'head': linked,
+      'peers': [source],
+      'environment': relation,
+    };
+    final graph = reopened.config(inspect);
+    expect(
+      graph['sets'][testSet]['references'].single['inputs'].single['name'],
+      'UP_TEST_MARKER',
+    );
+    expect(jsonEncode(graph), isNot(contains('synthetic-value')));
+    expect(
+      () => reopened.config(inspect, revealEntry: row['id']),
+      throwsStateError,
+    );
+    expect(
+      () => reopened.config({
+        'type': 'reference',
+        'head': source,
+        'peers': [linked],
+        'change': {
+          'action': 'link',
+          'source': testSet,
+          'environment': relation,
+          'mode': 'pinned',
+          'selection': {'type': 'set', 'secrets': [], 'prefix': ''},
+        },
+      }),
+      throwsStateError,
+    );
     expect(row['redacted'], isTrue);
     expect(row['value'], isNull);
     expect(reopened.config({...show, 'reveal': true}, revealEntry: row['id']), {

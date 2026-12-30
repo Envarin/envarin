@@ -19,12 +19,19 @@ part 'policy.dart';
 part 'agents.dart';
 part 'agent_forms.dart';
 part 'changes.dart';
+part 'history.dart';
+part 'references.dart';
+part 'reference_forms.dart';
+part 'dependency_graph.dart';
+part 'comparison.dart';
 part 'change_dialogs.dart';
 
 enum PageId {
   identities('Relationships', LucideIcons.contact),
   projects('Projects', LucideIcons.box),
   config('Configuration', LucideIcons.slidersHorizontal),
+  references('References', LucideIcons.network),
+  history('History', LucideIcons.history),
   changes('Changes', LucideIcons.gitPullRequest),
   reviews('Review inbox', LucideIcons.inbox),
   agents('Agents', LucideIcons.server),
@@ -33,6 +40,8 @@ enum PageId {
   members('Members', LucideIcons.users);
 
   const PageId(this.title, this.icon);
+  bool get needsProject =>
+      const {config, references, history, agents, changes}.contains(this);
   final String title;
   final IconData icon;
 }
@@ -59,10 +68,17 @@ class _ConnectedState extends State<ConnectedScreen>
   bool busy = false;
   Timer? expiry, mask, agentTimer;
   Json? roster, changeRules;
+  RevisionHistory? revisions;
+  ReferenceGraph? graph;
+  RevisionSide? leftSide, rightSide;
+  Json? comparison;
+  int historyLimit = 12;
   List<Json> submissions = [], reviewers = [];
   DateTime? agentsChecked;
   String? visible, plain;
   int generation = 0, focusVersion = 0;
+
+  void showOlderRevisions() => setState(() => historyLimit += 12);
 
   @override
   void initState() {
@@ -114,6 +130,11 @@ class _ConnectedState extends State<ConnectedScreen>
 
   void clear() {
     hide();
+    graph = null;
+    revisions = null;
+    leftSide = rightSide = null;
+    comparison = null;
+    historyLimit = 12;
     submissions = [];
     reviewers = [];
     changeRules = null;
@@ -187,6 +208,14 @@ class _ConnectedState extends State<ConnectedScreen>
         403 =>
           'Access denied. Refresh your relationships and check device enrollment and permissions.',
         404 => 'This resource is unavailable. Refresh to see the current list.',
+        466 =>
+          'Could not resolve this update. Check for cycles, conflicting names, missing inputs or overrides that depend on the selection.',
+        464 =>
+          'Revision verification failed. Check the original device and history before continuing.',
+        465 =>
+          'The current references or rules prevent this rollback. Check the source sets and try again.',
+        409 when page == PageId.history =>
+          'The configuration or its dependencies changed. Refresh History and preview the rollback again.',
         463 =>
           'The change summary does not match the signed evidence. No action was taken.',
         409 when page == PageId.changes || page == PageId.reviews =>
@@ -230,9 +259,7 @@ class _ConnectedState extends State<ConnectedScreen>
   }
 
   Future<void> load(PageId next) async {
-    final preserve =
-        [PageId.config, PageId.agents, PageId.changes].contains(page) &&
-        [PageId.config, PageId.agents, PageId.changes].contains(next);
+    final preserve = page.needsProject && next.needsProject;
     final selected = preserve ? (doc?['set'] as String?) : null;
     final environment = preserve ? env : null;
     clear();
@@ -255,6 +282,8 @@ class _ConnectedState extends State<ConnectedScreen>
         rows = await ws.members();
       case PageId.reviews:
         await loadInbox();
+      case PageId.references:
+      case PageId.history:
       case PageId.changes:
       case PageId.agents:
       case PageId.config:
@@ -266,6 +295,11 @@ class _ConnectedState extends State<ConnectedScreen>
     final pid = project!['id'] as String;
     final previous = set ?? doc?['set'];
     final target = environment ?? env;
+    graph = null;
+    revisions = null;
+    leftSide = rightSide = null;
+    comparison = null;
+    historyLimit = 12;
     submissions = [];
     reviewers = [];
     changeRules = null;
@@ -282,6 +316,24 @@ class _ConnectedState extends State<ConnectedScreen>
     final selected =
         sets.where((s) => s['id'] == previous).firstOrNull ?? sets.first;
     final head = await ws.head(pid, selected['id'], revision: selected['head']);
+    if (page == PageId.references && env != 'base') {
+      final linked = ws.referenceGraph(
+        head,
+        await ws.peers(selected['id']),
+        env,
+      );
+      if (!mounted || session == null) return;
+      if (linked.nodes.length != sets.length) throw const Failure(409);
+      for (final s in sets) {
+        final node = linked.nodes[s['id']];
+        if (node == null || node['revision'] != s['head'])
+          throw const Failure(409);
+        s['title'] = node['title'];
+      }
+      doc = head;
+      graph = linked;
+      return;
+    }
     final data = ws.view(head, env);
     selected['title'] = data['title'];
     if (sets.length > 1) {
@@ -298,6 +350,7 @@ class _ConnectedState extends State<ConnectedScreen>
     }
     doc = head;
     view = data;
+    if (page == PageId.history) await loadHistory(head);
     if (page == PageId.changes) await loadChanges(head);
     if (page == PageId.agents && env != 'base') {
       final current = await ws.agentOverview(head, env);
@@ -307,10 +360,7 @@ class _ConnectedState extends State<ConnectedScreen>
     }
   }
 
-  Future<void> refresh() =>
-      [PageId.config, PageId.agents, PageId.changes].contains(page)
-      ? loadConfig()
-      : load(page);
+  Future<void> refresh() => page.needsProject ? loadConfig() : load(page);
   String get scope => env == 'base'
       ? 'Base configuration'
       : envs.firstWhere((e) => e['id'] == env)['name'];
@@ -407,7 +457,7 @@ class _ConnectedState extends State<ConnectedScreen>
       scope: scope,
     );
     if (data == null) return;
-    final result = await ws.edit(doc!, {
+    final plan = await ws.prepareEdit(doc!, {
       'action': delete
           ? 'delete'
           : row == null
@@ -419,7 +469,24 @@ class _ConnectedState extends State<ConnectedScreen>
         'name': data['key'],
       },
       if (!delete) ...{'environment': env, 'value': data['value']},
-    }, data['message']);
+    });
+    if (!mounted || session == null) return;
+    if (plan.impact.length > 1 || row?['reference'] != null) {
+      await confirmImpact(
+        plan,
+        row?['reference'] != null
+            ? 'Override imported entry'
+            : 'Update configuration',
+        message: data['message'],
+      );
+      return;
+    }
+    final result = await ws.submitPrepared(plan, data['message']);
+    await afterConfigUpdate(result);
+  }
+
+  Future<void> afterConfigUpdate(Json result) async {
+    if (!mounted || session == null) return;
     notice = result['status'] == 'pending'
         ? 'Submitted for approval. Open Changes to track and publish it.'
         : 'Saved revision ${result["revision"]}.';
@@ -635,6 +702,16 @@ class _ConnectedState extends State<ConnectedScreen>
                                       () => run(invite),
                                       primary: true,
                                     ),
+                                  if (page == PageId.references &&
+                                      graph != null)
+                                    action(
+                                      LucideIcons.plus,
+                                      'Add reference',
+                                      graph!.sources.isEmpty
+                                          ? null
+                                          : () => run(addReference),
+                                      primary: true,
+                                    ),
                                   if (page == PageId.agents && roster != null)
                                     action(
                                       LucideIcons.plus,
@@ -656,6 +733,10 @@ class _ConnectedState extends State<ConnectedScreen>
                                 ...sharing()
                               else if (page == PageId.reviews)
                                 ...reviewInbox()
+                              else if (page == PageId.references)
+                                ...referencesPage()
+                              else if (page == PageId.history)
+                                ...historyPage()
                               else if (page == PageId.changes)
                                 ...changesPage()
                               else if (page == PageId.agents)
@@ -714,11 +795,7 @@ class _ConnectedState extends State<ConnectedScreen>
             for (final item in PageId.values)
               if (item == PageId.identities ||
                   ws.membership != null &&
-                      (![
-                            PageId.config,
-                            PageId.agents,
-                            PageId.changes,
-                          ].contains(item) ||
+                      (!item.needsProject ||
                           project != null && ws.membership!['owner'] == true) &&
                       (![PageId.members, PageId.projects].contains(item) ||
                           ws.membership!['owner'] == true))
