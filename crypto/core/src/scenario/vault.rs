@@ -2,7 +2,6 @@
 //! independently encrypted. The signed directory contains public metadata.
 pub mod backup;
 pub mod incident;
-mod review;
 use super::portable::*;
 use super::*;
 use standby::Standby;
@@ -326,7 +325,9 @@ impl Session {
                 return project::agent_request(&project, &self.dir, &self.label, input);
             }
             match op {
-                Some("access_review") => return review::sign(&project, input),
+                Some("access_review") => {
+                    return access_review::sign(&project, crate::wire::parse(input)?);
+                }
                 Some("incident_sign") => return incident::sign(&project, input),
                 Some("audit_decide") => return audit::authorize(&project, &self.dir, input),
                 _ => {}

@@ -7,6 +7,7 @@ import 'package:envarin_crypto/account.dart';
 import 'auth.dart';
 
 part 'access.dart';
+part 'review_workspace.dart';
 part 'audit_workspace.dart';
 part 'agent_workspace.dart';
 part 'change_workspace.dart';

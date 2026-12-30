@@ -53,6 +53,11 @@ final class Account {
     return send(request);
   }
 
+  Json accessReview(Json request) => _call({
+    'action': 'access_review',
+    'request': {...request, 'op': 'access_review'},
+  });
+
   Json project(Json request) =>
       _call({'action': 'project', 'request': request});
   Json config(Json operation, {String? revealEntry}) => _call({

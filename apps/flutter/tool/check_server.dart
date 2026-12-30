@@ -179,24 +179,18 @@ Future<void> exerciseSharing(
     await recipient.transition(await find(recipient), 'receive', code);
     final outgoing = await find(owner), active = await find(recipient);
     check(active['state'] == 'active' && outgoing['state'] == 'active');
-    final queue =
-        await owner.api.request(
-              'GET',
-              '/v1/access-reviews/$env',
-              relationship: owner.relationship,
-            )
-            as List;
+    final queue = await owner.reviewQueue(env);
     check(
-      queue.any(
-        (r) => r['category'] == 'user' && r['display_name'] == 'External',
-      ),
+      queue.targets.any((r) => r.category == 'user' && r.title == 'External'),
     );
     check(
-      queue.any(
-        (r) =>
-            r['category'] == 'organization' && r['display_name'] == 'Supplier',
+      queue.targets.any(
+        (r) => r.category == 'organization' && r.title == 'Supplier',
       ),
     );
+    await denied(recipient.reviewQueue(env), 403);
+    await denied(recipient.reviewHistory(env), 403);
+    await denied(recipient.processReviews(env), 403);
     await denied(partner.received(active), 403);
     await denied(owner.received(active), 403);
     await denied(owner.share(outgoing, set, 2, {'secret.read'}, phrase()), 460);
@@ -287,7 +281,15 @@ Future<void> exerciseSharing(
       code,
     );
     await exerciseAgent(owner, recipient, project, env, outgoing, active, code);
-    await owner.revokeAccess(outgoing);
+    await exerciseRecertification(owner, recipient, env, active, direct);
+    await denied(owner.revokeAccess(outgoing), 409);
+    final replacement = await owner.inviteRecipient(
+      project,
+      await owner.createEnvironment(project, "Review isolation"),
+      subject,
+      organizationId: partner.organization,
+    );
+    await owner.revokeAccess({'id': replacement});
     await denied(recipient.received(active), 403);
     await denied(recipient.readShared(active, shared), 403);
   } finally {
@@ -1132,10 +1134,101 @@ Future<void> exerciseDeployments(
   check(stdin.readLineSync() == 'INACTIVE');
   final past = await owner.inspectRelease(head, env, row, issued.receipt);
   check(!past['current'] && past['bundle'] == null);
+  final service = (await owner.reviewQueue(env)).policies['service']!;
+  await owner.decideAccess(service, (
+    action: 'schedule',
+    reason: next.id,
+    period: (mode: 'mandatory', interval: 86400, grace: 30),
+  ));
+  final workload = (await owner.reviewQueue(
+    env,
+  )).targets.singleWhere((r) => r.category == 'service');
+  check(
+    workload.status == 'current' &&
+        workload.bindings.any((b) => b['id'] == next.id),
+  );
+  await owner.decideAccess(workload, (
+    action: 'confirm',
+    reason: next.id,
+    period: null,
+  ));
   await owner.withdrawRelease(set, next.id);
   final history = await owner.releases(set, env);
   check(
     history.length == 2 &&
         history.every((r) => r['withdrawn'] == true && r['current'] == false),
+  );
+}
+
+Future<void> exerciseRecertification(
+  ConnectedWorkspace owner,
+  ConnectedWorkspace recipient,
+  String env,
+  Json active,
+  String direct,
+) async {
+  final reason = id(active['id']);
+  Future<ReviewQueue> queue() => owner.reviewQueue(env);
+  Future<void> schedule(String category, String mode, int seconds) async {
+    final policy = (await queue()).policies[category]!;
+    await owner.decideAccess(policy, (
+      action: 'schedule',
+      reason: reason,
+      period: (mode: mode, interval: seconds, grace: 0),
+    ));
+  }
+
+  Future<String> decide(AccessReview item, String action) =>
+      owner.decideAccess(item, (action: action, period: null, reason: reason));
+  await schedule('user', 'mandatory', 1);
+  await Future<void>.delayed(const Duration(milliseconds: 1200));
+  await owner.processReviews(env);
+  final person = (await queue()).targets.singleWhere(
+    (t) => t.category == 'user' && t.bindings.any((b) => b['id'] == reason),
+  );
+  check(person.status == 'escalated' && person.grants > 0);
+  check((await recipient.received(active)).isNotEmpty);
+  await decide(person, 'confirm');
+  await denied(decide(person, 'confirm'), 409);
+  await schedule('user', 'advisory', 86400);
+  await schedule('organization', 'enforced', 86400);
+  final supplier = (await queue()).targets.singleWhere(
+    (r) => r.category == 'organization',
+  );
+  check(supplier.grants > 0 && supplier.envelopes > 0);
+  final receipt = await decide(supplier, 'suspend');
+  await denied(recipient.received(active), 403);
+  final blocked = await queue();
+  final retired = blocked.targets.singleWhere(
+    (r) => r.target == supplier.target,
+  );
+  check(
+    retired.status == 'suspended' &&
+        retired.bindings.isEmpty &&
+        retired.lastDecision == receipt,
+  );
+  check(blocked.targets.any((r) => r.bindings.any((b) => b['id'] == direct)));
+  await decide(retired, 'reinstate');
+  await denied(recipient.received(active), 403);
+  await schedule('user', 'enforced', 1);
+  await Future<void>.delayed(const Duration(milliseconds: 1200));
+  await owner.processReviews(env);
+  check(
+    (await queue()).targets.any(
+      (r) => r.category == 'user' && r.status == 'suspended',
+    ),
+  );
+  final recent = await owner.reviewHistory(env);
+  final event = recent.singleWhere((r) => r['id'] == receipt);
+  check(
+    event['action'] == 'suspend' &&
+        event['envelopes'] == supplier.envelopes &&
+        event['grants'] == supplier.grants &&
+        event['reason'] == reason,
+  );
+  check(recent.any((r) => r['action'] == 'automatic' && r['actor'] == null));
+  check(
+    (await owner.reviewHistory(env, before: recent.first['ordinal'])).length ==
+        recent.length - 1,
   );
 }

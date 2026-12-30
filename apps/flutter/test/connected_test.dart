@@ -24,6 +24,265 @@ void main() {
     sha256.convert(utf8.encode(jsonEncode([signing, bytes(1216)]))).bytes,
   );
   const testSet = '5a3f0590-ba32-4251-95ba-f21890ba1334';
+  Json reviewRow(
+    String category,
+    String target,
+    String status,
+    String name, {
+    String mode = 'enforced',
+    int? due,
+    List<Json> bindings = const [],
+  }) {
+    final scope = <String, dynamic>{
+      'category': category,
+      'target': target,
+      'mode': mode,
+      'period_seconds': 2592000,
+      'grace_seconds': 86400,
+    };
+    final raw = jsonEncode({
+      ...scope,
+      'environment': testSet,
+      'policy': subject,
+      'decision': null,
+      'due_us': target == '-' ? null : due ?? 1798679400000000,
+      'bindings': bindings,
+    });
+    return {
+      ...scope,
+      'snapshot': raw,
+      'stamp': sha256.convert(utf8.encode(raw)).toString(),
+      'status': status,
+      'display_name': name,
+    };
+  }
+
+  final policies = [
+    for (final category in reviewCategories.keys)
+      reviewRow(
+        category,
+        '-',
+        'policy',
+        '',
+        mode: category == 'user' ? 'mandatory' : 'enforced',
+      ),
+  ];
+  final supplierRow = reviewRow(
+    'organization',
+    subject,
+    'due',
+    'Deployment partner',
+    bindings: [
+      for (final kind in ['invite', 'grant'])
+        <String, dynamic>{
+          'environment_id': testSet,
+          'category': 'organization',
+          'target': subject,
+          'id': kind == 'invite' ? testSet : subject,
+          'subject': subject,
+          'relationship': subject,
+          'kind': kind,
+          'rights': kind == 'invite' ? 'active' : 'config.read',
+          'expires': 1801411200,
+          'commitment': 'a' * 64,
+          'envelope': (kind == 'invite' ? 'b' : 'c') * 64,
+        },
+    ],
+  );
+  final userRow = reviewRow(
+    'user',
+    '4' * 64,
+    'current',
+    'Alex Fischer',
+    mode: 'mandatory',
+    due: 1799710200000000,
+  );
+
+  test(
+    'review queue checks scope, stamp, policy and suspension boundaries',
+    () {
+      final queue = ReviewQueue(testSet, [...policies, userRow, supplierRow]);
+      expect(queue.targets.first.title, 'Deployment partner');
+      expect(queue.targets.first.envelopes, 2);
+      expect(queue.targets.first.grants, 1);
+      expect(queue.targets.first.permits('suspend'), isTrue);
+      expect(queue.targets.first.permits('reinstate'), isFalse);
+      for (final invalid in [
+        {...supplierRow, 'stamp': '0' * 64},
+        {...supplierRow, 'target': testSet},
+        {...supplierRow, 'snapshot': ' ${supplierRow["snapshot"]}'},
+        reviewRow('organization', subject, 'due', 'Vendor', mode: 'mandatory'),
+      ]) {
+        expect(
+          () => ReviewQueue(testSet, [...policies, invalid]),
+          throwsA(isA<Failure>()),
+        );
+      }
+      expect(
+        () => ReviewQueue(subject, [...policies, supplierRow]),
+        throwsA(isA<Failure>()),
+      );
+      expect(
+        () => ReviewQueue(testSet, [...policies, userRow, userRow]),
+        throwsA(isA<Failure>()),
+      );
+      final late = AccessReview.parse(testSet, {
+        ...supplierRow,
+        'status': 'overdue',
+      });
+      expect(late.canDecide, isFalse);
+      final suspended = AccessReview.parse(
+        testSet,
+        reviewRow('organization', subject, 'suspended', 'Vendor'),
+      );
+      expect(suspended.permits('reinstate'), isTrue);
+      expect(suspended.permits('confirm'), isFalse);
+    },
+  );
+
+  testWidgets('review filters, inventory and explicit suspension consent', (
+    tester,
+  ) async {
+    final queue = ReviewQueue(testSet, [...policies, userRow, supplierRow]);
+    ReviewDecision? decision;
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: theme(),
+        home: Scaffold(
+          body: Builder(
+            builder: (context) => ListView(
+              children: [
+                AccessReviewPanel(
+                  queue: queue,
+                  records: const [],
+                  checked: DateTime.utc(2026, 12, 30),
+                  open: (item) async {
+                    decision = await showDialog<ReviewDecision>(
+                      context: context,
+                      builder: (_) => AccessDecisionDialog(
+                        item: item,
+                        scope: 'DoctorBox / Production',
+                      ),
+                    );
+                  },
+                  process: () {},
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.tap(find.text('Due & overdue'));
+    await tester.pumpAndSettle();
+    expect(find.text('Alex Fischer'), findsNothing);
+    await tester.tap(find.text('Review'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('1 grant'), findsOneWidget);
+    expect(find.textContaining('config.read'), findsOneWidget);
+    await tester.tap(find.text('Suspend'));
+    await tester.pumpAndSettle();
+    final sign = find.widgetWithText(FilledButton, 'Sign suspension');
+    expect(tester.widget<FilledButton>(sign).onPressed, isNull);
+    await tester.enterText(
+      find.descendant(
+        of: find.byType(AccessDecisionDialog),
+        matching: find.byType(TextFormField),
+      ),
+      testSet,
+    );
+    final accept = find.byType(Checkbox);
+    await tester.ensureVisible(accept);
+    await tester.pumpAndSettle();
+    await tester.tap(accept);
+    await tester.pumpAndSettle();
+    await tester.tap(sign);
+    await tester.pumpAndSettle();
+    expect(decision?.action, 'suspend');
+    expect(decision?.reason, testSet);
+    await tester.tap(find.text('Schedules'));
+    await tester.pumpAndSettle();
+    expect(find.text('External organizations'), findsOneWidget);
+    await tester.tap(find.text('Decision history'));
+    await tester.pumpAndSettle();
+    expect(find.text('No decisions recorded'), findsOneWidget);
+  });
+
+  testWidgets(
+    'narrow review history identifies scheduler retirement and reason scope',
+    (tester) async {
+      tester.view.physicalSize = const Size(360, 810);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetDevicePixelRatio);
+      addTearDown(tester.view.resetPhysicalSize);
+      final queue = ReviewQueue(testSet, [...policies, supplierRow]);
+      final record = <String, dynamic>{
+        'ordinal': 93,
+        'id': testSet,
+        'action': 'automatic',
+        'mode': 'enforced',
+        'category': 'organization',
+        'target': subject,
+        'recorded_us': 1798679400000000,
+        'period_seconds': 2592000,
+        'grace_seconds': 86400,
+        'bindings': 2,
+        'grants': 1,
+        'envelopes': 2,
+      };
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: theme(),
+          home: Scaffold(
+            body: ListView(
+              padding: const EdgeInsets.all(16),
+              children: [
+                AccessReviewPanel(
+                  queue: queue,
+                  records: [record],
+                  checked: DateTime.utc(2026, 12, 30),
+                  open: (_) {},
+                  process: () {},
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+      await tester.tap(find.text('Decision history'));
+      await tester.pumpAndSettle();
+      expect(find.textContaining('Scheduler'), findsOneWidget);
+      await tester.tap(
+        find.textContaining('Automatically suspended  ·  Deployment partner'),
+      );
+      await tester.pumpAndSettle();
+      expect(find.textContaining('Distinct envelopes 2'), findsOneWidget);
+      expect(find.text('Owner device'), findsNothing);
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets('schedules validate intervals and require a decision record', (
+    tester,
+  ) async {
+    final policy = ReviewQueue(testSet, policies).policies['user']!;
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: theme(),
+        home: Scaffold(
+          body: AccessDecisionDialog(
+            item: policy,
+            scope: 'DoctorBox / Staging',
+          ),
+        ),
+      ),
+    );
+    await tester.enterText(find.byType(TextFormField).first, '0');
+    await tester.tap(find.text('Sign schedule'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('Enter 1–'), findsOneWidget);
+    expect(find.text('Enter a valid decision record UUID.'), findsOneWidget);
+  });
   testWidgets(
     'audit separates reader status, expired fields and witness coverage',
     (tester) async {
@@ -1444,6 +1703,32 @@ void main() {
         password,
       )['proof']['certificate'],
       isNull,
+    );
+    final reviewRequest = <String, dynamic>{
+      'env': project,
+      'category': 'organization',
+      'target': subject,
+      'action': 'suspend',
+      'stamp': 'a' * 64,
+      'mode': '-',
+      'period': '-',
+      'grace': '-',
+      'reason': testSet,
+      'id': relation,
+    };
+    final decision = reopened.accessReview(reviewRequest);
+    expect(decision['fields'].take(6), [
+      'envarin.poc/access-review-v1',
+      project,
+      'organization',
+      subject,
+      'suspend',
+      'a' * 64,
+    ]);
+    expect(decision['signature'].keys, containsAll(['ed25519', 'ml_dsa_65']));
+    expect(
+      () => reopened.accessReview({...reviewRequest, 'action': 'automatic'}),
+      throwsStateError,
     );
     // The portable verifier uses the same canonical stream as the Agent.
     final frame = [

@@ -133,6 +133,19 @@ Use the connected desktop or web app with the project owner's relationship and d
 6. Monitor the last signed check-in, expiry and mode-specific results. The active page checks every 30 seconds. **Overdue** means the last verified check-in is older than two minutes. A new revision waits for its own check-in. Validation, queued deliveries and rotation progress are independent of connectivity.
 7. **Revoke** removes the specific binding on publication and prevents further work. Review existing shares separately. Stop the process and disable a retired service account on the customer side. Previously disclosed data cannot be recalled.
 
+### Recertify environment access
+
+Use **Access reviews** with the project owner relationship and the device registered for that environment. **Review inbox** remains the queue for proposed configuration changes. This workflow requires matching client and server builds.
+
+1. Select the environment. **Permissions** lists upcoming, due, overdue, suspended and unscheduled identities. Filter by status or category and search by name, target, device, relationship or binding ID. The active page checks for updates every 30 seconds while idle. Times are UTC.
+2. In **Schedules**, configure individuals, external organizations and service accounts separately. The form initially suggests advisory reviews every 90, 30 and 14 days respectively, with zero grace. No schedule is enabled until signed. Advisory records reminders. Mandatory escalates after grace while access continues. Enforced blocks access after grace and the scheduler retires grants. Changing a schedule preserves the previous start date, so shortening it can make existing access immediately overdue.
+3. Open **Review**. Check the full identity and environment IDs, expand the bindings and compare rights, expiry, revision and cryptographic commitments. Display names are hints. Supply the UUID of a private decision record for each signed action. The device checks the exact snapshot digest and signs the decision with Ed25519 and ML-DSA-65. A conflict requires another review of the current inventory.
+4. **Recertify** starts another interval without changing rights or grant expiry. **Suspend** retires affected grants, clears wrapped invitation seeds and prevents reuse of retired key envelopes in the environment. A supplier decision affects every recipient using that supplier relationship. Direct access remains separate. Suspending an Agent can also revoke dependent CI access.
+5. **Process due reviews** runs the existing scheduler across the selected environment, including identities hidden by filters. **Decision history** shows the newest 50 events first, with older pages available. Match event numbers with **Audit & compliance**. The summary comes from the service. Independent witnessing covers the event commitment.
+6. **Reinstate** permits fresh enrollment. Replace retired invitations, grants and workload authorizations as needed. Suspension cannot erase downloaded material or rotate a credential at its source.
+
+See the [access review protocol](../../protocol/access-reviews.md) for precise deadlines, scope and limitations.
+
 ### Review the project audit trail
 
 1. Select the owner relationship and project, then open **Audit & compliance**. The device reads the project stream in pages and checks the links, revision order and signed retention decisions locally. **Chain verified** means the stream agrees with the reported root. Only a separate witness can confirm an independently observed prefix.

@@ -4,6 +4,7 @@ use crate::{Error, Result, primitives::*};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+mod access_review;
 pub mod audit;
 mod dual;
 use dual::{DualAuthor, PublicKeys, Signatures, check_both};
@@ -20,6 +21,19 @@ pub mod vault;
 mod workflow;
 use identity::{Directory, Endpoint, Identity, Pins, Proof, Role};
 use workflow::{Approved, Baseline, Covered, Proposal, Release, Signed};
+
+#[cfg(target_arch = "wasm32")]
+fn unix_seconds() -> Result<u64> {
+    Ok((js_sys::Date::now() / 1000.) as u64)
+}
+#[cfg(not(target_arch = "wasm32"))]
+fn unix_seconds() -> Result<u64> {
+    use std::time::{SystemTime, UNIX_EPOCH};
+    Ok(SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_err(|_| Error::Invalid)?
+        .as_secs())
+}
 
 pub(super) fn uuid(s: &str) -> bool {
     s.len() == 36

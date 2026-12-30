@@ -1,12 +1,11 @@
 //! Only the project device can authorize an exact access review snapshot.
 use super::*;
-use std::time::{SystemTime, UNIX_EPOCH};
 
 const DOMAIN: &str = "envarin.poc/access-review-v1";
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Request {
+pub(super) struct Request {
     op: String,
     env: String,
     category: String,
@@ -26,8 +25,7 @@ fn seconds(value: &str, min: u32) -> bool {
         .is_ok_and(|n| (min..=315_360_000).contains(&n) && n.to_string() == value)
 }
 
-pub(super) fn sign(holder: &project::Holder, input: &[u8]) -> Result<Value> {
-    let r: Request = crate::wire::parse(input)?;
+pub(super) fn sign(holder: &project::Holder, r: Request) -> Result<Value> {
     let schedule = r.action == "schedule";
     let target = match r.category.as_str() {
         "organization" => audit::uuid(&r.target),
@@ -55,10 +53,7 @@ pub(super) fn sign(holder: &project::Holder, input: &[u8]) -> Result<Value> {
     {
         return Err(Error::Denied);
     }
-    let issued = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_err(|_| Error::Invalid)?
-        .as_secs();
+    let issued = unix_seconds()?;
     let fields = [
         DOMAIN.to_owned(),
         r.env,
@@ -87,7 +82,7 @@ mod tests {
         let mut req = json!({"op":"access_review","env":id,"id":id,"reason":id,
             "category":"user","target":"a".repeat(64),"action":"confirm","stamp":"b".repeat(64),
             "mode":"-","period":"-","grace":"-"});
-        let signed = sign(&h, req.to_string().as_bytes())?;
+        let signed = sign(&h, crate::wire::parse(req.to_string().as_bytes())?)?;
         let sig: Signatures = crate::wire::parse(signed["signature"].to_string().as_bytes())?;
         let key = h.0.public();
         check_both(&key, &signed["fields"], &sig)?;
@@ -97,17 +92,17 @@ mod tests {
             assert!(check_both(&key, &fields, &sig).is_err());
         }
         req["action"] = json!("automatic");
-        assert!(sign(&h, req.to_string().as_bytes()).is_err());
+        assert!(sign(&h, crate::wire::parse(req.to_string().as_bytes())?).is_err());
         req["action"] = json!("schedule");
         req["target"] = json!("-");
         req["mode"] = json!("enforced");
         req["grace"] = json!("0");
         for bad in ["0", "01", "-1", "315360001"] {
             req["period"] = json!(bad);
-            assert!(sign(&h, req.to_string().as_bytes()).is_err());
+            assert!(sign(&h, crate::wire::parse(req.to_string().as_bytes())?).is_err());
         }
         req["period"] = json!("86400");
-        sign(&h, req.to_string().as_bytes())?;
+        sign(&h, crate::wire::parse(req.to_string().as_bytes())?)?;
         Ok(())
     }
 }

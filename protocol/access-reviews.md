@@ -1,6 +1,6 @@
 # Recertify environment access
 
-Use the connected CLI with the selected owner relationship and the device that owns the environment. Access reviews require schema V12 or later. Use matching server, native device, witness and CLI builds. Use synthetic data.
+Use the [connected Flutter workspace](../apps/flutter/README.md#recertify-environment-access) or CLI with the selected owner relationship and the device that owns the environment. Access reviews require schema V12 or later. Use matching server, native device, witness and client builds. Use synthetic data.
 
 ## Set three independent schedules
 
@@ -45,6 +45,8 @@ recertify ENV organization TARGET reinstate STAMP REASON
 Reinstatement only permits fresh enrollment. Invite, verify, approve, provision and share again. Issue fresh signed packets for workloads and CI. Replace a retired Agent binding with a new ID. A separate suspension on a member or organization still applies. Confirmation cannot extend a grant's expiry, increase rights or undo revocation.
 
 ## Evidence and limits
+
+Flutter checks the scope and SHA-256 digest of each snapshot, rejects duplicate targets and checks that every target has the corresponding category policy. The portable device and Unix vault use the [same Rust signer](../crypto/core/src/scenario/access_review.rs). Labels and time-dependent status come from the service. The dashboard signs the stamp displayed during review and never silently replaces it with a newer one. The compact history includes grant and distinct envelope counts from the inventory at decision time. Use the full CLI history for the original signed records.
 
 The CLI verifies SHA-256 over the UTF-8 bytes of the exact PostgreSQL JSONB snapshot string and checks its scope before displaying it. The Rust owner device signs a JSON array of strings with both existing signing keys. The fields in order are `envarin.poc/access-review-v1`, environment, category, target, action, snapshot digest, mode, period, grace, reason UUID, request UUID and Unix seconds. Decisions use `-` for all three schedule arguments. The server verifies both signatures, a five-minute time window and the current snapshot before saving the decision. Automatic actions are database events linked to the signed policy. They carry no owner signature of their own.
 

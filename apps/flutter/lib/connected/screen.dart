@@ -19,6 +19,8 @@ import 'forms.dart';
 part 'sharing.dart';
 part 'policy.dart';
 part 'agents.dart';
+part 'recertification.dart';
+part 'review_forms.dart';
 part 'audit_dashboard.dart';
 part 'audit_forms.dart';
 part 'agent_forms.dart';
@@ -45,6 +47,7 @@ enum PageId {
   history('History', LucideIcons.history),
   changes('Changes', LucideIcons.gitPullRequest),
   reviews('Review inbox', LucideIcons.inbox),
+  recertification('Access reviews', LucideIcons.userCheck),
   audit('Audit & compliance', LucideIcons.shieldCheck),
   agents('Agents', LucideIcons.server),
   sharing('Recipient access', LucideIcons.share2),
@@ -54,6 +57,7 @@ enum PageId {
   const PageId(this.title, this.icon);
   bool get needsProject => const {
     config,
+    recertification,
     audit,
     schemas,
     deployments,
@@ -88,6 +92,10 @@ class _ConnectedState extends State<ConnectedScreen>
   bool busy = false;
   Timer? expiry, mask, agentTimer;
   Json? roster, changeRules;
+  ReviewQueue? accessQueue;
+  List<Json> decisions = [];
+  bool hasOlder = false;
+  DateTime? reviewedAt;
   AuditSnapshot? auditSnapshot;
   RevisionHistory? revisions;
   ReferenceGraph? graph;
@@ -110,14 +118,14 @@ class _ConnectedState extends State<ConnectedScreen>
     WidgetsBinding.instance.addObserver(this);
     agentTimer = Timer.periodic(const Duration(seconds: 30), (_) {
       if (page == PageId.audit && mounted && !busy) setState(() {});
-      if (page == PageId.agents &&
+      if ((page == PageId.agents || page == PageId.recertification) &&
           env != 'base' &&
           session != null &&
           !busy &&
           mounted &&
           WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed &&
           ModalRoute.of(context)?.isCurrent == true) {
-        run(pollAgents, automatic: true);
+        run(page == PageId.agents ? pollAgents : pollReviews, automatic: true);
       }
     });
     run(() => login(true));
@@ -154,6 +162,7 @@ class _ConnectedState extends State<ConnectedScreen>
   }
 
   void clear() {
+    resetReviews();
     auditSnapshot = null;
     hide();
     graph = null;
@@ -243,6 +252,12 @@ class _ConnectedState extends State<ConnectedScreen>
           'Revision verification failed. Check the original device and history before continuing.',
         465 =>
           'The current references or rules prevent this rollback. Check the source sets and try again.',
+        409 when page == PageId.recertification =>
+          'The review changed or its deadline passed. Refresh and inspect the latest permissions before deciding again.',
+        472 =>
+          'Could not verify this review snapshot. Check the environment and refresh before signing.',
+        473 =>
+          'The decision receipt could not be matched. Check decision history before trying again.',
         409 when page == PageId.audit =>
           'Audit history changed during review. Refresh to check the latest snapshot.',
         409 when page == PageId.history =>
@@ -330,6 +345,8 @@ class _ConnectedState extends State<ConnectedScreen>
         rows = await ws.members();
       case PageId.reviews:
         await loadInbox();
+      case PageId.recertification:
+        await loadReviews(environment);
       case PageId.audit:
         await loadAudit();
       case PageId.deployments:
@@ -447,7 +464,9 @@ class _ConnectedState extends State<ConnectedScreen>
     }
   }
 
-  Future<void> refresh() => page == PageId.audit
+  Future<void> refresh() => page == PageId.recertification
+      ? loadReviews(env)
+      : page == PageId.audit
       ? loadAudit()
       : page.needsProject
       ? loadConfig()
@@ -824,6 +843,8 @@ class _ConnectedState extends State<ConnectedScreen>
                                 ...sharing()
                               else if (page == PageId.reviews)
                                 ...reviewInbox()
+                              else if (page == PageId.recertification)
+                                ...recertificationPage()
                               else if (page == PageId.audit)
                                 ...auditPage()
                               else if (page == PageId.deployments)

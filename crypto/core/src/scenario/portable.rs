@@ -173,6 +173,9 @@ pub(crate) struct Account(Option<(project::Holder, PublicKeys)>, Vec<u8>);
 #[derive(Deserialize)]
 #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
 enum Action {
+    AccessReview {
+        request: access_review::Request,
+    },
     Audit {
         request: audit::review::Request,
     },
@@ -314,6 +317,10 @@ impl Account {
                 let fingerprint = fingerprint(&(&entry.signing, &entry.encryption))?;
                 self.0 = Some((holder, state.root));
                 Ok(json!({"proof":proof,"fingerprint":fingerprint}))
+            }
+            Action::AccessReview { request } => {
+                let (holder, _) = self.0.as_ref().ok_or(Error::Denied)?;
+                access_review::sign(holder, request)
             }
             Action::Audit { request } => {
                 let (holder, _) = self.0.as_ref().ok_or(Error::Denied)?;

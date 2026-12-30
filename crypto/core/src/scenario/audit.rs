@@ -25,18 +25,7 @@ fn valid(ok: bool) -> Result<()> {
 fn io<T>(r: std::io::Result<T>) -> Result<T> {
     r.map_err(|_| Error::Denied)
 }
-#[cfg(target_arch = "wasm32")]
-fn now() -> Result<u64> {
-    Ok((js_sys::Date::now() / 1000.) as u64)
-}
-#[cfg(not(target_arch = "wasm32"))]
-fn now() -> Result<u64> {
-    use std::time::{SystemTime, UNIX_EPOCH};
-    Ok(SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_err(|_| Error::Invalid)?
-        .as_secs())
-}
+use super::unix_seconds as now;
 pub(super) fn hex(s: &str) -> bool {
     s.len() == 64
         && s.bytes()
