@@ -25,6 +25,7 @@ part 'deployment_workspace.dart';
 part 'workload_workspace.dart';
 part 'device_plan.dart';
 part 'trust_workspace.dart';
+part 'verifier_workspace.dart';
 
 String _identifier() {
   final random = Random.secure();

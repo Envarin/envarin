@@ -5,6 +5,29 @@ use super::*;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+pub(super) struct VerifierHealth {
+    fields: Vec<String>,
+    signature: String,
+}
+
+impl VerifierHealth {
+    fn check(&self, policy: &[String]) -> Result<()> {
+        let f = &self.fields;
+        ensure(
+            policy.len() >= 15
+                && f.len() == 12
+                && f[0] == "envarin.poc/verifier-health-v1"
+                && f[1] == policy[3]
+                && (f[4] == policy[10] || policy.get(15) == Some(&f[4])),
+        )?;
+        let key = decode(&policy[14])?;
+        ensure(key.len() == 44 && encode(&key[..12]) == "MCowBQYDK2VwAyEA")?;
+        verify(&encode(&key[12..]), f, &self.signature)
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 pub(super) struct Release {
     owner: Contact,
     workload: Contact,
@@ -130,6 +153,7 @@ pub(super) enum Deployment {
         environment: String,
         fields: Vec<String>,
         proof: Signatures,
+        health: Option<VerifierHealth>,
     },
     Attest {
         nonce: String,
@@ -282,6 +306,7 @@ impl Deployment {
                 environment,
                 fields,
                 proof,
+                health,
             } => {
                 ensure(
                     matches!(fields.len(), 12 | 15 | 18)
@@ -289,7 +314,12 @@ impl Deployment {
                         && fields[1] == environment,
                 )?;
                 check_both(&h.0.public(), &(VERSION, "workload-trust", &fields), &proof)?;
-                Ok(json!({"owner":{"signing":h.0.public(),"encryption":h.1.public()}}))
+                if let Some(ref report) = health {
+                    report.check(&fields)?;
+                }
+                Ok(
+                    json!({"owner":{"signing":h.0.public(),"encryption":h.1.public()}, "health_verified":health.is_some()}),
+                )
             }
             Self::Trust { fields } => {
                 ensure(

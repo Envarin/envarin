@@ -1021,6 +1021,189 @@ void main() {
   );
 
   testWidgets(
+    'monitor authenticates verifier snapshots and binds both TLS peers',
+    (tester) async {
+      const env = 'f34b7761-c62b-4acd-8000-000000000001';
+      const project = 'f34b7761-c62b-4acd-8000-000000000002';
+      const set = 'f34b7761-c62b-4acd-8000-000000000003';
+      // Synthetic verifier output. The private key is not part of this fixture.
+      const signer =
+          'MCowBQYDK2VwAyEA9CDobK081+E1xlMPOZm2pzbMjJC+8QJkjLIVoTKDOBk=';
+      const report = {
+        "fields": [
+          "envarin.poc/verifier-health-v1",
+          "5a3f0590-ba32-4251-95ba-f21890ba1334",
+          "11e221bd1b7fc99544f3f765b0c39dd2786e636c3422d6bec026d1ed03884cac",
+          "1798652380",
+          "f5a5fd42d16a20302798ef6ed309979b43003d2320d9f0e8ea9831a92759fb4b",
+          "b3eacd33433b31b5252351032c9b3e7a2e7aa7738d5decdf0dd6c62680853c06",
+          "1806428400",
+          "682fbae20f3428bcec4c117c57bea18d438c4758d972909b41dbe22884e0d6b8",
+          "1802972400",
+          "5e930b1b2b6c65de47679df72b3a7316a54a84f4b0d1e2159f483657fba3be43",
+          "1830274800",
+          "1798911600",
+        ],
+        "signature":
+            "RnrEf8HwsvAyjIvBXGHmoMmAtJ2P4qpxC/siDrSUVltyDGvgcAoVmhLGYwqe2oRwfn+5cOxk8wDeYEkKqaWfBA==",
+      };
+      late TrustRecord row;
+      await tester.runAsync(() async {
+        final account = await Account.open();
+        try {
+          const password = 'test device password',
+              root = 'test relationship password';
+          final file = account.create(password, root);
+          account.prove(
+            file['bundle'],
+            file['pin'],
+            env,
+            bytes(32),
+            password,
+            rootPassword: root,
+          );
+          final packet = account.config({
+            'type': 'new',
+            'project': project,
+            'set': set,
+            'title': 'Monitor fixture',
+          });
+          final head = {
+            'packet': packet,
+            'revision': 1,
+            'project': project,
+            'set': set,
+          };
+          final fields = boot(
+            verifier: signer,
+          ).fields(project, env, subject, testSet, 'initial');
+          Json sign(List<String> policy) => account.config({
+            'type': 'deploy',
+            'request': {
+              'action': 'sign_baseline',
+              'head': head,
+              'environment': env,
+              'fields': policy,
+            },
+          });
+          final sample = {
+            ...sign(fields),
+            'id': testSet,
+            'target_id': subject,
+            'state': 'active',
+            'ordinal': 41,
+            'checked': instant,
+            'seen': instant - 20,
+            'deadline': instant + 280,
+            'digest': fields[10],
+            'health': report,
+            'history': [
+              {'at': instant - 10, 'policy': testSet, 'result': 'unconfirmed'},
+              {'at': instant - 20, 'policy': testSet, 'result': 'monitored'},
+            ],
+          };
+          TrustRecord read(Json changes) =>
+              TrustRecord.verify(account, head, env, {...sample, ...changes});
+          row = read({});
+          expect(read({'health': null}).health, isNull);
+          final altered = [...report['fields'] as List]..[6] = '1999999999';
+          for (final changes in <Json>[
+            {
+              'health': {...report, 'fields': altered},
+            },
+            {
+              'health': {...report, 'signature': bytes(64)},
+            },
+            sign([...fields]..[14] = '-'),
+            {
+              ...sign([...fields]..[3] = subject),
+              'id': subject,
+            },
+            {
+              'history': [
+                {'at': instant, 'policy': subject, 'result': 'unrecognized'},
+              ],
+            },
+          ]) {
+            expect(() => read(changes), throwsA(isA<Failure>()));
+          }
+        } finally {
+          account.close();
+        }
+      });
+      final health = row.health!;
+      expect(health.status(instant), 'Within validity');
+      expect(health.status(instant + 86400), 'Stale report');
+      expect(health.status(instant + 86400 * 3), 'Expired');
+      expect(health.status(instant - 600), 'Check clock');
+      final settings = {
+        'owner': row.ownerContactPin,
+        'id': testSet,
+        'host': 'verify.example.internal',
+        'bind': '10.9.0.2',
+        'port': '9443',
+        'server': 'b' * 64,
+        'client': 'c' * 64,
+        'chain': 'yes',
+      };
+      final files = row.profiles(settings, instant);
+      expect(
+        jsonDecode(files['server.json']!)['peer_sha256'],
+        settings['client'],
+      );
+      expect(
+        jsonDecode(files['relay.json']!)['peer_sha256'],
+        settings['server'],
+      );
+      expect(jsonDecode(files['signed.json']!)['fields'][14], signer);
+      for (final changes in [
+        {'id': subject},
+        {'owner': bytes(32)},
+        {'server': 'c' * 64},
+        {'bind': '300.0.1.1'},
+        {'host': 'https://example.test'},
+        {'port': '70000'},
+      ]) {
+        expect(
+          () => row.profiles({...settings, ...changes}, instant),
+          throwsFormatException,
+        );
+      }
+      expect(
+        () => row.profiles(settings, instant + 300),
+        throwsFormatException,
+      );
+      tester.view.physicalSize = const Size(540, 1150);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      String? op;
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: theme(),
+          home: Scaffold(
+            body: ListView(
+              children: [
+                VerifierCard(
+                  record: row,
+                  now: instant,
+                  onAction: (v) => op = v,
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+      expect(find.text('Within validity'), findsOneWidget);
+      expect(find.text('Last check failed'), findsOneWidget);
+      await tester.tap(find.text('Verification history  ·  2'));
+      await tester.pumpAndSettle();
+      expect(find.text(verificationLabels['unconfirmed']!), findsOneWidget);
+      await tester.tap(find.text('Configure verifier'));
+      expect(op, 'verifier');
+    },
+  );
+
+  testWidgets(
     'witness policies require explicit project impact and key verification',
     (tester) async {
       tester.view.physicalSize = const Size(920, 1200);

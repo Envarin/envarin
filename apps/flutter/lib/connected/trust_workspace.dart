@@ -124,6 +124,8 @@ class TrustRecord {
   final int? seen, deadline;
   final BootPolicy policy;
   final Json baseline;
+  final CertificateReport? health;
+  final List<VerificationEvent> history;
   String get signedId => baseline['fields'][3];
   String? get candidate =>
       baseline['fields'].length == 18 ? baseline['fields'][15] : null;
@@ -148,8 +150,11 @@ class TrustRecord {
           'environment': id(env),
           'fields': fields,
           'proof': row['proof'],
+          if (row['health'] != null) 'health': row['health'],
         },
       });
+      if (row['health'] != null && verified['health_verified'] != true)
+        throw const Failure(482);
       return TrustRecord._(row, fields, verified['owner']);
     } catch (_) {
       throw const Failure(482);
@@ -166,6 +171,13 @@ class TrustRecord {
       seen = row['seen'],
       deadline = row['deadline'],
       checked = row['checked'],
+      history = VerificationEvent.read(row),
+      health = row['health'] == null
+          ? null
+          : CertificateReport._(
+              (row['health']['fields'] as List).cast<String>(),
+              row,
+            ),
       policy = BootPolicy.read(fields),
       baseline = {'fields': fields, 'proof': row['proof'], 'owner': owner} {
     id(fields[3]);

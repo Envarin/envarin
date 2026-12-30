@@ -6,6 +6,7 @@ const _identityTabs = {
   'github': 'GitHub Actions',
   'devices': 'Device protection',
   'trust': 'Remote attestation',
+  'monitor': 'Trust monitor',
 };
 
 extension _WorkloadIdentities on _ConnectedState {
@@ -57,6 +58,7 @@ extension _WorkloadIdentities on _ConnectedState {
                   'github' => LucideIcons.gitBranch,
                   'devices' => LucideIcons.shieldCheck,
                   'trust' => LucideIcons.fingerprint,
+                  'monitor' => LucideIcons.activity,
                   _ => LucideIcons.box,
                 },
                 entry.value,
@@ -95,7 +97,9 @@ extension _WorkloadIdentities on _ConnectedState {
               withdraw: () => run(() => withdraw(row)),
             ),
           ],
-        ] else if (trustTab)
+        ] else if (workloadTab == 'monitor')
+          ...monitorPage()
+        else if (trustTab)
           ...trustPage()
         else if (workloadTab == 'devices')
           devicePanel()

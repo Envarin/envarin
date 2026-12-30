@@ -54,16 +54,23 @@ def credentials(home):
     return settings("server","client"),settings("client","server")
 
 
-def install(home, packet, governance=None):
-    server, client = credentials(home)
+def install(home, packet, governance=None, profiles=None):
+    if profiles is None:
+        server, client = credentials(home)
+    else:
+        # Use the actual Flutter profiles, substituting only lab-local paths.
+        server, client = profiles["server"], profiles["relay"]
+        server.update(ca=str(home/"CA.pem"),cert=str(home/"server.pem"),key=str(home/"server.key"))
+        client.update(ca=str(home/"CA.pem"),cert=str(home/"client.pem"),key=str(home/"client.key"))
     owner = packet["owner"]
     keys = {k:owner["signing"][k] for k in ("ed25519","ml_dsa_65")}
     # The lab controls both endpoints. In production these two pins must
     # come from the owner over a separately authenticated channel.
     (home/"state").mkdir(mode=0o700)
     server.update(roots=str(home/"ca"),crls=str(home/"crls"),record=str(home/"record"),
-                  signer=str(home/"signer"),state=str(home/"state"),baseline=str(home/"baseline"),
-                  owner_pin=v.b64(v.sha(compact([keys,owner["encryption"]]))),baseline_id=packet["fields"][3])
+                  signer=str(home/"signer"),state=str(home/"state"),baseline=str(home/"baseline"))
+    if profiles is None:
+        server.update(owner_pin=v.b64(v.sha(compact([keys,owner["encryption"]]))),baseline_id=packet["fields"][3])
     if governance:
         for name in ("governance", "authorization"):
             v.write(home/name, compact(governance[name]))
@@ -153,10 +160,13 @@ class ServiceTest(unittest.TestCase):
             thread = threading.Thread(target=server.serve_forever)
             thread.start()
             try:
-                reply = {"verdict":v.b64(bytes(64))}
+                reply = {"verdict":v.b64(bytes(64)), "health":{}}
                 with patch("attestation_service.v.verify",return_value=reply) as verify:
                     self.assertEqual(service.relay(self.client,data),reply)
                     self.assertEqual(verify.call_args.kwargs["log"],b"log")
+                    leaves = verify.call_args.kwargs["tls"]
+                    self.assertEqual([x.fingerprint(hashes.SHA256()).hex() for x in leaves],
+                                     [self.client.peer_sha256,self.cfg.peer_sha256])
                     with self.assertRaises((ValueError,OSError)):
                         service.relay(type(self.client)(**{**vars(self.client),"peer_sha256":"0"*64}),data)
                     self.client.cert = str(self.home/"other.pem")

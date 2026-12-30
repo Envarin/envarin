@@ -14,9 +14,25 @@ Use [the connected workspace](../apps/flutter/README.md#require-remote-attestati
 
 Suspension creates a new state ID. Supply this current ID as the predecessor for a replacement. An enrollment signed for an earlier ID is stale. Flutter checks the latest snapshot before signing, and the database checks the predecessor and rejects reuse of historical keys when appending the decision. Verify the resulting baseline and reissue access before expecting a new proof.
 
+## Independent verifier monitoring
+
+The owner inventory includes recent server events and the latest signed certificate snapshot for the current proof policy. See [Trust monitor](../apps/flutter/README.md#manage-customer-verifiers-and-monitor-trust). An authenticated drift or deadline suspension retains the predecessor's last snapshot. Replacements start with no health evidence.
+
+With monitored mTLS, the verifier signs the compact JSON array below with its pinned Ed25519 verdict key. Each field is a string. Hashes are lowercase hex SHA-256, certificate fingerprints cover DER leaves, and times are decimal Unix seconds.
+
+```text
+["envarin.poc/verifier-health-v1", signed_baseline_id, hash_of_raw_verdict_signature,
+ observed, measured_digest, verifier_tls_hash, verifier_tls_expiry, relay_tls_hash,
+ relay_tls_expiry, endorsement_hash, endorsement_expiry, earliest_crl_next_update]
+```
+
+The CLI forwards the report only when the coordinator advertises support. The coordinator validates the original nonce-bound verdict, report signature, verdict hash, baseline and measurement. Report timestamps may be up to 60 seconds ahead or 180 seconds behind. A promoted policy references its original signed stage ID. Invalid reports deny access. Legacy verdicts remain supported without a report. A report alone never grants access or extends the proof deadline.
+
+Flutter checks the owner signatures, the pinned report signature, baseline and effective measurement locally. The server reports ordering, activity and observation times. It could omit evidence or replay a previously valid snapshot. A report describes one successful verification and cannot establish current connectivity. The bounded operational history is excluded from recovery archives. The durable policy audit stream remains independent.
+
 ## Enroll a deployment
 
-Use the matching server at migration V18. Start with a new test environment. Follow [protected device provisioning](../integrations/protection/README.md) to create the device. Retain the directory and independently verify the public fingerprint. A local unlock provider such as Azure Key Vault can be used alongside an independent TPM AK.
+Use the matching server at migration V22. Start with a new test environment. Follow [protected device provisioning](../integrations/protection/README.md) to create the device. Retain the directory and independently verify the public fingerprint. A local unlock provider such as Azure Key Vault can be used alongside an independent TPM AK.
 
 **The first deployment enrollment enables the workload allowlist across the environment immediately.** Existing deployments without a matching target, service identity and device pin lose access. Plan the rollout before enabling this in a shared environment. There is no password or policy bypass. Environments without any trust records continue to use existing release authorization.
 

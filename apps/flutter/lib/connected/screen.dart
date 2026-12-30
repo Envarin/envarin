@@ -37,6 +37,7 @@ part 'workload_identities.dart';
 part 'workload_forms.dart';
 part 'device_forms.dart';
 part 'trust.dart';
+part 'verifiers.dart';
 part 'trust_forms.dart';
 part 'device_protection.dart';
 part 'deployment_forms.dart';
@@ -99,7 +100,10 @@ class _ConnectedState extends State<ConnectedScreen>
   String workloadTab = 'vault';
   List<TrustRecord>? trustRows;
   DateTime? trustChecked;
-  bool get trustTab => page == PageId.workloads && workloadTab == 'trust';
+  String monitorFilter = 'all';
+  bool get trustTab =>
+      page == PageId.workloads &&
+      (workloadTab == 'trust' || workloadTab == 'monitor');
   Json? project, doc, view;
   Json? selectedInvite, receivedGrant;
   final List<Json> availableShares = [];
@@ -130,6 +134,7 @@ class _ConnectedState extends State<ConnectedScreen>
 
   bool get agentPage => page == PageId.agents || page == PageId.rotations;
 
+  void filterMonitor(String value) => setState(() => monitorFilter = value);
   void showOlderRevisions() => setState(() => historyLimit += 12);
 
   @override
@@ -196,6 +201,7 @@ class _ConnectedState extends State<ConnectedScreen>
     releases = [];
     trustRows = null;
     trustChecked = null;
+    monitorFilter = 'all';
     schema = null;
     schemaVersion = null;
     revisions = null;
@@ -288,7 +294,7 @@ class _ConnectedState extends State<ConnectedScreen>
         481 =>
           'Use the same target and purpose with a new Envarin device pin and a new TPM attestation key.',
         482 =>
-          'Could not verify an owner-signed trust baseline. Check the owner device and audit history.',
+          'Could not verify a baseline, certificate report or activity record. Check the owner device, verifier and audit history.',
         483 =>
           'Enrollment could not be confirmed. Refresh trust status before retrying.',
         409 when trustTab =>
@@ -423,6 +429,7 @@ class _ConnectedState extends State<ConnectedScreen>
     releases = [];
     trustRows = null;
     trustChecked = null;
+    monitorFilter = 'all';
     schema = null;
     schemaVersion = null;
     revisions = null;

@@ -8,7 +8,7 @@ The project owner approves an image. The customer verifier checks the signed pol
 
 ## Provision
 
-1. Apply server migrations through V18. Start a fresh backup chain. Follow [EK and AK enrollment](VERIFICATION.md) including the manufacturer CRL bundle. Record the approved Envarin pin, AK, ordered selection and image digest independently. Keep the signer separate from both TLS keys.
+1. Apply server migrations through V22 and grant the API role access to the monitoring table. Start a fresh backup chain. Follow [EK and AK enrollment](VERIFICATION.md) including the manufacturer CRL bundle. Record the approved Envarin pin, AK, ordered selection and image digest independently. Keep the signer separate from both TLS keys.
 2. Install Python 3.12 and [dependencies](requirements-verifier.txt) on both hosts. Use a build supporting [ML-DSA-65](https://cryptography.io/en/latest/hazmat/primitives/asymmetric/mldsa/). Install `verifier.py` and `attestation_service.py` together in a root-controlled directory. The server also requires OpenSSL 3 and TPM2 tools in `/usr/bin`.
 3. Issue distinct private PKI certificates for server and client authentication. The server certificate must contain its host name or IP in the subject alternative name. Configure [TLS](https://docs.python.org/3/library/ssl.html) trust roots locally and pin the opposite leaf certificate on each endpoint. Get the lower-case hex SHA-256 fingerprint with `openssl x509 -in peer.pem -outform DER | openssl dgst -sha256`. Use the 64 hex characters alone. Use mode 0600 for private keys, 0700 for the state directory and read-only access for the service to its configuration. Restrict key access to the relevant service account.
 4. Use the owner's [policy file](../../protocol/workload-trust.md) with `purpose`, `silence` and `verifier` set. The verifier field contains the verdict signer's Ed25519 public key. From the selected membership run the following commands.
@@ -56,7 +56,13 @@ Use the [systemd template](envarin-verifier@.service) with a pre-created `envari
 /opt/envarin/venv/bin/python -B /opt/envarin/protection/attestation_service.py serve /etc/envarin/verifiers/ci/server.json
 ```
 
-The listener uses TLS 1.3, ALPN `envarin-attestation/1`, no session tickets, at most eight simultaneous handlers and one request per connection. Each frame has a four-byte network-order length. Send JSON up to 8192 bytes and then a binary log up to 16 MiB. The response is a single JSON frame up to 1024 bytes. Limit traffic at the network boundary and alert on connection and attestation denials. Verify latency on real logs against the CLI's ten-second helper timeout.
+The listener uses TLS 1.3, ALPN `envarin-attestation/2` with legacy `envarin-attestation/1` support, no session tickets, at most eight simultaneous handlers and one request per connection. Each frame has a four-byte network-order length. Send JSON up to 8192 bytes and then a binary log up to 16 MiB. The response is a single JSON frame up to 1024 bytes. Limit traffic at the network boundary and alert on connection and attestation denials. Verify latency on real logs against the CLI's ten-second helper timeout.
+
+## Certificate reports
+
+Use current listener and relay builds together. Protocol 2 adds a signed snapshot to a successful verdict. Restart the listener when replacing TLS material and update the peer certificate pins. The service uses the server leaf loaded at listener startup, the relay leaf from the mutual TLS connection, the endorsement leaf checked during verification and the earliest next update in the checked manufacturer CRL bundle. The monitor does not report intermediate or CA expiry. TLS failures before a completed request may leave no evidence on the server. Keep local alerts for connection failures and CRL refresh.
+
+The [Flutter owner workflow](../../apps/flutter/README.md#manage-customer-verifiers-and-monitor-trust) exports the listener profile, baseline and relay profile. Validate the public inputs independently before installation. It never needs a copy of the TLS or verdict signing keys.
 
 ## Presenting host
 

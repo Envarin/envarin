@@ -118,7 +118,11 @@ extension Attestation on Workload {
           'pcrs': pcrs,
         }),
       );
-      if (answer['verdict'] is String) packet['verdict'] = answer['verdict'];
+      if (answer['verdict'] is String) {
+        packet['verdict'] = answer['verdict'];
+        if (challenge['health'] == true && answer['health'] is Json)
+          packet['health'] = answer['health'];
+      }
     }
     final grant = await session._send('POST', base, data: packet);
     final ticket = grant['ticket'] as String;

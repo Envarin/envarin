@@ -1574,25 +1574,31 @@ Future<void> exerciseLease(
   );
   final trust = input['trust'] as Json?;
   TrustRecord? initial;
-  BootPolicy policy(String pin, String ak, String digest, int silence) =>
-      BootPolicy(
-        purpose: 'workload',
-        client: machine.client,
-        subject: machine.subject,
-        pin: pin,
-        ak: ak,
-        pcrs: '7',
-        digest: digest,
-        seconds: 45,
-        silence: silence,
-      );
+  BootPolicy policy(
+    String pin,
+    String ak,
+    String digest,
+    int silence, [
+    String? verifier,
+  ]) => BootPolicy(
+    purpose: 'workload',
+    client: machine.client,
+    subject: machine.subject,
+    pin: pin,
+    ak: ak,
+    pcrs: '7',
+    digest: digest,
+    seconds: 45,
+    silence: silence,
+    verifier: verifier,
+  );
   if (trust != null) {
     await denied(recipient.trustInventory(active, env), 403);
     initial = await owner.authorizeDevice(
       active,
       env,
       machine.target,
-      policy(machine.pin, trust['keys'][0], trust['old'], 300),
+      policy(machine.pin, trust['keys'][1], trust['old'], 300),
     );
     check(initial.seen == null && !initial.suspended);
     final reserve = trust['reserve'][0];
@@ -1631,9 +1637,10 @@ Future<void> exerciseLease(
     );
     final next = policy(
       replacement['pin'],
-      trust['keys'][1],
+      trust['keys'][0],
       trust['new'],
       300,
+      replacement['verifier'],
     );
     await denied(
       owner.authorizeDevice(
@@ -1679,8 +1686,45 @@ Future<void> exerciseLease(
     );
     await denied(owner.publishRelease(active, env, machine), 403);
     final fresh = await owner.publishRelease(active, env, profile);
-    stdout.writeln(jsonEncode({'id': fresh.id, 'receipt': fresh.receipt}));
+    final settings = recovered.profiles({
+      'server': replacement['pins']['server'],
+      'client': replacement['pins']['client'],
+      'owner': recovered.ownerContactPin,
+      'id': recovered.signedId,
+      'port': '19443',
+      'bind': '127.0.0.1',
+      'host': '127.0.0.1',
+      'chain': 'no',
+    }, recovered.checked);
+    stdout.writeln(
+      jsonEncode({
+        'id': fresh.id,
+        'receipt': fresh.receipt,
+        'config': {
+          'packet': jsonDecode(settings['signed.json']!),
+          'profiles': {
+            'server': jsonDecode(settings['server.json']!),
+            'relay': jsonDecode(settings['relay.json']!),
+          },
+        },
+      }),
+    );
     check(stdin.readLineSync() == 'RECOVERED');
+    final monitored = (await owner.trustInventory(
+      active,
+      env,
+    )).singleWhere((r) => r.target == machine.target);
+    final events = monitored.history.map((e) => e.result).toList();
+    check(
+      monitored.health != null &&
+          monitored.health!.fingerprints.length == 3 &&
+          monitored.health!.status(monitored.checked) == 'Renew soon' &&
+          events.first == 'unconfirmed' &&
+          events.contains('monitored') &&
+          events.contains('measurement') &&
+          events.contains('replaced') &&
+          events.contains('local'),
+    );
     check(
       (await owner.trustInventory(
             active,

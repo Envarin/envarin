@@ -33,7 +33,7 @@ class TrustEditor extends StatelessWidget {
           '${machine == null ? "" : "\nVerified workload profile  ·  ${machine!.name}  ·  ${machine!.client}"}'
           '${old == null ? "" : "\nUse a new device and a different TPM attestation key."}',
       invalid:
-          'Check the public key encodings, unique ascending PCRs (0–23), lowercase digest, ticket time (15–120) and silence (0 or 30–604800). Replacement requires two new keys.',
+          'Check the public key encodings, unique ascending PCRs (0–23), lowercase digest, ticket time (15–120) and silence (0 or 30–604800). Independent verification uses static PCRs 0–15. Replacement requires two new keys.',
       fields: {
         if (machine == null) ...{
           'client': ('Keycloak client ID', old?.client ?? ''),
@@ -67,6 +67,9 @@ class TrustEditor extends StatelessWidget {
           silence: int.parse(v['silence']!, radix: 10),
           verifier: v['verifier']!.isEmpty ? null : v['verifier'],
         );
+        if (policy.verifier != null &&
+            policy.pcrs.split(',').any((p) => int.parse(p) > 15))
+          throw const FormatException();
         policy.checkReplacement(previous);
         return policy;
       },
@@ -113,6 +116,13 @@ class _TrustConfirmationState extends State<TrustConfirmation> {
               style: label.copyWith(color: _reviewRed),
             ),
             if (prior != null) ...[
+              if (prior.policy.verifier != null &&
+                  p.verifier != null &&
+                  p.verifier != prior.policy.verifier)
+                Text(
+                  'The verifier signer will change. Confirm the new fingerprint independently.',
+                  style: label.copyWith(color: _reviewRed),
+                ),
               if (prior.policy.verifier != null && p.verifier == null)
                 Text(
                   'Independent verification will be removed.',

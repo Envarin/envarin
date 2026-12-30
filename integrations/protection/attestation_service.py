@@ -26,6 +26,7 @@ MAX_LOG = 16 * 1024 * 1024
 MAX_REQUEST = 8192
 MAX_REPLY = 1024
 PROTOCOL = "envarin-attestation/1"
+MONITORED = "envarin-attestation/2"
 
 
 def compact(value):
@@ -132,15 +133,18 @@ def context(cfg, serving):
         ctx.num_tickets = 0
     else:
         ctx.hostname_checks_common_name = False
-    ctx.set_alpn_protocols([PROTOCOL])
+    ctx.set_alpn_protocols([MONITORED, PROTOCOL])
     ctx.load_verify_locations(cafile=cfg.ca)
     require(Path(cfg.key).stat().st_mode & 0o077 == 0)
     ctx.load_cert_chain(cfg.cert, cfg.key, password=lambda: b"")
+    if serving:
+        # Keep the leaf associated with this TLS context until listener restart.
+        ctx.leaf = v.x509.load_pem_x509_certificates(v.read(cfg.cert))[0]
     return ctx
 
 
 def peer(conn, cfg):
-    require(conn.selected_alpn_protocol() == PROTOCOL)
+    require(conn.selected_alpn_protocol() in (MONITORED, PROTOCOL))
     require(hmac.compare_digest(v.sha(conn.getpeercert(binary_form=True)).hex(), cfg.peer_sha256))
 
 
@@ -178,7 +182,8 @@ def relay(cfg, data):
             response = decode(receive(conn, MAX_REPLY, deadline))
             if response == {"denied": True}:
                 return response
-            require(set(response) == {"verdict"} and len(v.raw(response["verdict"])) == 64)
+            keys = {"verdict", "health"} if conn.selected_alpn_protocol() == MONITORED else {"verdict"}
+            require(set(response) == keys and len(v.raw(response["verdict"])) == 64)
             return response
 
 
@@ -193,7 +198,10 @@ class Handler(socketserver.BaseRequestHandler):
                 evidence = decode(receive(conn, MAX_REQUEST, deadline))
                 require(set(evidence) == {"pin", "pcrs", "nonce", "receipt", "quote", "signature"})
                 log = receive(conn, MAX_LOG, deadline)
-                result = v.verify(srv.cfg, evidence, log=log, baseline=srv.baseline)
+                tls = None
+                if conn.selected_alpn_protocol() == MONITORED:
+                    tls = (srv.ctx.leaf, v.x509.load_der_x509_certificate(conn.getpeercert(binary_form=True)))
+                result = v.verify(srv.cfg, evidence, log=log, baseline=srv.baseline, tls=tls)
             except Exception:
                 logging.warning("Attestation denied")
                 result = {"denied": True}

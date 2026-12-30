@@ -2,17 +2,21 @@ part of 'screen.dart';
 
 extension _TrustOperations on _ConnectedState {
   Future<void> pollTrust() async {
-    final active = doc, account = session;
+    final active = doc, account = session, environment = env;
     if (active == null || account == null || env == 'base') return;
     try {
-      final rows = await account.trustInventory(active, env);
-      final current = await account.releases(active['set'], env);
-      if (!mounted || session != account || doc != active) return;
+      final rows = await account.trustInventory(active, environment);
+      final current = await account.releases(active['set'], environment);
+      if (!mounted || session != account || doc != active || env != environment)
+        return;
       trustRows = rows;
       releases = current;
       trustChecked = DateTime.now();
     } catch (_) {
-      if (mounted && session == account && doc == active) {
+      if (mounted &&
+          session == account &&
+          doc == active &&
+          env == environment) {
         trustRows = null;
         trustChecked = null;
       }
@@ -206,6 +210,8 @@ extension _TrustOperations on _ConnectedState {
   Future<void> trustAction(TrustRecord row, String op) async {
     final account = ws;
     switch (op) {
+      case 'verifier':
+        await configureVerifier(row);
       case 'open':
         await openProfile();
       case 'replace':
@@ -408,6 +414,12 @@ class TrustCard extends StatelessWidget {
                     'Signed baseline',
                     () => onAction('export'),
                   ),
+                  if (p.verifier != null && r.candidate == null)
+                    action(
+                      LucideIcons.settings,
+                      'Configure verifier',
+                      () => onAction('verifier'),
+                    ),
                   if (deployment && !hasProfile)
                     action(
                       LucideIcons.folderOpen,

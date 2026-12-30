@@ -69,20 +69,23 @@ def check_crls(data):
     now = datetime.now(timezone.utc)
     blocks = re.findall(rb"-----BEGIN X509 CRL-----.*?-----END X509 CRL-----", data, re.S)
     require(0 < len(blocks) <= 64 and b"".join(data.split()) == b"".join(b"".join(blocks).split()))
+    deadlines = []
     for block in blocks:
         crl = x509.load_pem_x509_crl(block)
         require(crl.next_update_utc is not None and crl.last_update_utc <= now < crl.next_update_utc)
         require(not any(isinstance(ext.value, x509.DeltaCRLIndicator) for ext in crl.extensions))
+        deadlines.append(crl.next_update_utc)
+    return min(deadlines)
 
 
-def manufacturer(root, intermediates, certificate, crls):
+def manufacturer(root, intermediates, certificate, crls, *, health=None):
     # A configured trust bundle, never the presenter's CA or the system web trust store.
     args = ["/usr/bin/openssl","verify","-trusted",str(root),"-purpose","any","-x509_strict"]
     if intermediates:
         args += ["-untrusted", str(intermediates)]
     cert, = x509.load_pem_x509_certificates(read(certificate))
     bundle = read(crls, 32*1024*1024)
-    check_crls(bundle)
+    refresh = check_crls(bundle)
     with tempfile.TemporaryDirectory() as temp:
         path = Path(temp)/"bundle.pem"
         write(path, bundle)
@@ -93,6 +96,8 @@ def manufacturer(root, intermediates, certificate, crls):
     require(cert.extensions.get_extension_for_class(x509.KeyUsage).value.key_encipherment)
     require(x509.ObjectIdentifier("2.23.133.8.1") in
             cert.extensions.get_extension_for_class(x509.ExtendedKeyUsage).value)
+    if health is not None:
+        health.extend([cert, refresh])
     return key
 
 
@@ -210,7 +215,7 @@ def signing_key(path):
     return key
 
 
-def verify(args, evidence, *, log=None, baseline=None):
+def verify(args, evidence, *, log=None, baseline=None, tls=None):
     record=json.loads(read(args.record))
     require(record["pin"]==evidence["pin"] and record["pcrs"]==evidence["pcrs"])
     nonce=evidence["nonce"]
@@ -226,7 +231,8 @@ def verify(args, evidence, *, log=None, baseline=None):
     with tempfile.TemporaryDirectory() as temp:
         home=Path(temp)
         write(home/"ek.pem",raw(record["ek"]))
-        manufacturer(args.roots,args.chain,home/"ek.pem",args.crls)
+        checked = []
+        manufacturer(args.roots,args.chain,home/"ek.pem",args.crls,health=checked)
         write(home/"ak.pem",ak.public_bytes(ser.Encoding.PEM,ser.PublicFormat.SubjectPublicKeyInfo))
         write(home/"pcr",pcrs)
         write(home/"quote",quote)
@@ -239,7 +245,19 @@ def verify(args, evidence, *, log=None, baseline=None):
     key=signing_key(args.signer)
     if baseline is not None:
         baseline.commit(key,measured)
-    return {"verdict":b64(key.sign(json.dumps(message,separators=(",",":")).encode()))}
+    verdict = key.sign(json.dumps(message,separators=(",",":")).encode())
+    result = {"verdict": b64(verdict)}
+    if tls is not None:
+        ek, refresh = checked
+        fields = ["envarin.poc/verifier-health-v1", baseline.fields[3], sha(verdict).hex(),
+                  str(int(time.time())), measured]
+        for cert in (*tls, ek):
+            fields.extend([sha(cert.public_bytes(ser.Encoding.DER)).hex(),
+                           str(int(cert.not_valid_after_utc.timestamp()))])
+        fields.append(str(int(refresh.timestamp())))
+        result["health"] = {"fields": fields, "signature": b64(key.sign(
+            json.dumps(fields, separators=(",",":")).encode()))}
+    return result
 
 
 def main():
