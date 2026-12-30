@@ -19,6 +19,8 @@ import 'forms.dart';
 part 'sharing.dart';
 part 'policy.dart';
 part 'agents.dart';
+part 'rotations.dart';
+part 'rotation_forms.dart';
 part 'recertification.dart';
 part 'review_forms.dart';
 part 'audit_dashboard.dart';
@@ -41,6 +43,7 @@ enum PageId {
   identities('Relationships', LucideIcons.contact),
   projects('Projects', LucideIcons.box),
   config('Configuration', LucideIcons.slidersHorizontal),
+  rotations('Secret rotation', LucideIcons.refreshCw),
   deployments('Deployments', LucideIcons.rocket),
   schemas('Schemas', LucideIcons.listChecks),
   references('References', LucideIcons.network),
@@ -57,6 +60,7 @@ enum PageId {
   const PageId(this.title, this.icon);
   bool get needsProject => const {
     config,
+    rotations,
     recertification,
     audit,
     schemas,
@@ -110,6 +114,8 @@ class _ConnectedState extends State<ConnectedScreen>
   String? visible, plain;
   int generation = 0, focusVersion = 0;
 
+  bool get agentPage => page == PageId.agents || page == PageId.rotations;
+
   void showOlderRevisions() => setState(() => historyLimit += 12);
 
   @override
@@ -118,14 +124,14 @@ class _ConnectedState extends State<ConnectedScreen>
     WidgetsBinding.instance.addObserver(this);
     agentTimer = Timer.periodic(const Duration(seconds: 30), (_) {
       if (page == PageId.audit && mounted && !busy) setState(() {});
-      if ((page == PageId.agents || page == PageId.recertification) &&
+      if ((agentPage || page == PageId.recertification) &&
           env != 'base' &&
           session != null &&
           !busy &&
           mounted &&
           WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed &&
           ModalRoute.of(context)?.isCurrent == true) {
-        run(page == PageId.agents ? pollAgents : pollReviews, automatic: true);
+        run(agentPage ? pollAgents : pollReviews, automatic: true);
       }
     });
     run(() => login(true));
@@ -252,6 +258,12 @@ class _ConnectedState extends State<ConnectedScreen>
           'Revision verification failed. Check the original device and history before continuing.',
         465 =>
           'The current references or rules prevent this rollback. Check the source sets and try again.',
+        409 when page == PageId.rotations =>
+          'The assignment, journal or pending request has changed. Refresh before deciding again.',
+        474 =>
+          'A current signed report, active assignment and operator permission are required. Refresh and check the schedule.',
+        475 =>
+          'Could not match the request receipt. Check the last signed response before retrying.',
         409 when page == PageId.recertification =>
           'The review changed or its deadline passed. Refresh and inspect the latest permissions before deciding again.',
         472 =>
@@ -354,6 +366,7 @@ class _ConnectedState extends State<ConnectedScreen>
       case PageId.references:
       case PageId.history:
       case PageId.changes:
+      case PageId.rotations:
       case PageId.agents:
       case PageId.config:
         await loadConfig(set: selected, environment: environment);
@@ -456,7 +469,7 @@ class _ConnectedState extends State<ConnectedScreen>
     view = data;
     if (page == PageId.history) await loadHistory(head);
     if (page == PageId.changes) await loadChanges(head);
-    if (page == PageId.agents && env != 'base') {
+    if (agentPage && env != 'base') {
       final current = await ws.agentOverview(head, env);
       if (!mounted || session == null || doc != head) return;
       roster = current;
@@ -822,7 +835,7 @@ class _ConnectedState extends State<ConnectedScreen>
                                           : () => run(addReference),
                                       primary: true,
                                     ),
-                                  if (page == PageId.agents && roster != null)
+                                  if (agentPage && roster != null)
                                     action(
                                       LucideIcons.plus,
                                       'Enroll Agent',
@@ -857,7 +870,7 @@ class _ConnectedState extends State<ConnectedScreen>
                                 ...historyPage()
                               else if (page == PageId.changes)
                                 ...changesPage()
-                              else if (page == PageId.agents)
+                              else if (agentPage)
                                 ...agentsPage()
                               else if (page == PageId.config)
                                 ...configuration()

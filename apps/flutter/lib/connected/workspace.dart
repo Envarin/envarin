@@ -10,6 +10,7 @@ part 'access.dart';
 part 'review_workspace.dart';
 part 'audit_workspace.dart';
 part 'agent_workspace.dart';
+part 'rotation_workspace.dart';
 part 'change_workspace.dart';
 part 'history_workspace.dart';
 part 'reference_workspace.dart';

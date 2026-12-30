@@ -130,6 +130,55 @@ Future<void> main() async {
   );
   expect((await run(event))['status'] == 'duplicate');
   final disabled = AgentRotationPolicy({...doc, 'emergency': false});
+  RotationWorker restart(AgentRotationPolicy activePolicy) => RotationWorker(
+    activePolicy,
+    journal,
+    jsonDecode(jsonEncode(journal.data)),
+    () => clock,
+    adapter: adapter,
+  );
+  final schedule = <String, dynamic>{
+    'operation': 'schedule',
+    'id': newIdentifier(),
+    'at': clock + 30,
+  };
+  expect((await restart(disabled).managed(schedule))['status'] == 'rejected');
+  expect(journal.data['early'] == null);
+  expect((await restart(policy).managed(schedule))['status'] == 'scheduled');
+  clock += 29;
+  expect((await restart(policy).managed(null))['status'] == 'waiting');
+  final snapshot = restart(policy).observation(false);
+  expect(snapshot['control'] == false && snapshot['early'] == clock + 1);
+  expect(
+    !jsonEncode(snapshot).contains(candidate) &&
+        !jsonEncode(snapshot).contains(old),
+  );
+  clock++;
+  // The fake adapter returns the same version. The scheduled job must run
+  // once and retry that cycle instead of minting another incident.
+  expect((await restart(policy).managed(null))['status'] == 'retry');
+  expect(
+    journal.data['early'] == null &&
+        journal.data['incidents'].last == schedule['id'],
+  );
+  expect(journal.data['control']['status'] == 'retry' && attempts == 3);
+  expect(
+    (await restart(policy).managed(null))['status'] == 'retry' && attempts == 3,
+  );
+  journal.data['reconciliation'] = {
+    'at': clock,
+    'phase': journal.data['phase'],
+    'cycle': journal.data['cycle'],
+    'status': 'conflict',
+  };
+  final calls = externalCalls;
+  expect(
+    (await restart(
+          policy,
+        ).managed({'operation': 'recover', 'id': newIdentifier()}))['status'] ==
+        'rejected',
+  );
+  expect(externalCalls == calls);
   try {
     await RotationWorker(
       disabled,

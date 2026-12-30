@@ -670,6 +670,7 @@ Future<void> exerciseAgent(
   await denied(recipient.readShared(active, grant), 409);
   stdout.writeln('REVOKED');
   check(stdin.readLineSync() == 'STOPPED');
+  await exerciseRotations(owner, recipient, project, env);
   await exerciseAudit(owner, recipient, project);
 }
 
@@ -1231,4 +1232,120 @@ Future<void> exerciseRecertification(
     (await owner.reviewHistory(env, before: recent.first['ordinal'])).length ==
         recent.length - 1,
   );
+}
+
+Future<void> exerciseRotations(
+  ConnectedWorkspace owner,
+  ConnectedWorkspace recipient,
+  String project,
+  String env,
+) async {
+  final bootstrap = jsonDecode(stdin.readLineSync()!);
+  final principal = agentPrincipal(
+    'lab-agent',
+    '00000000-0000-4000-8000-000000000007',
+    bootstrap['pin'],
+    jsonEncode(bootstrap['contact']),
+  );
+  final set = await owner.createSet(project, 'Managed provider');
+  Future<Json> current() => owner.head(project, set);
+  final provider = bootstrap['binding'];
+  await owner.edit(await current(), {
+    'action': 'add',
+    'kind': 'secret',
+    'name': 'PRIVATE_API_CREDENTIAL',
+    'value': 'envarin-provider:$provider',
+    'environment': env,
+  }, '');
+  final head = await current();
+  final entry = owner.view(head, env)['entries'].single['id'];
+  stdout.writeln(
+    jsonEncode({
+      'project': project,
+      'set': set,
+      'environment': env,
+      'entry': entry,
+    }),
+  );
+  final scope = rotationScope(stdin.readLineSync()!, project, set, env);
+  final change = await owner.enrollAgent(
+    head,
+    env,
+    'rotate',
+    principal,
+    '',
+    rotation: scope,
+  );
+  final active = await current();
+  final roster = await owner.agentOverview(active, env);
+  final binding = change['binding'];
+  stdout.writeln(
+    jsonEncode({
+      'set': set,
+      'environment': env,
+      'binding': binding,
+      'owner': roster['owner'],
+      'revision': active['revision'],
+      'anchor': roster['anchor'],
+    }),
+  );
+  Future<Json> read() async =>
+      (await owner.agentOverview(active, env))['agents'].single;
+  Future<void> cycle(String status) async {
+    stdout.writeln('POLL');
+    check(stdin.readLineSync() == status);
+  }
+
+  await cycle('retry');
+  final first = await read();
+  check(
+    first['rotation_name'] == 'PRIVATE_API_CREDENTIAL' &&
+        first['invalid'] != true,
+  );
+  final failed = first['monitor'] as RotationStatus;
+  check(
+    failed.failures == 1 &&
+        failed.phase == 'retiring' &&
+        failed.expiration(failed.issued) == 'Overdue',
+  );
+  await denied(
+    recipient.api.request(
+      'POST',
+      '/v1/agents/sets/$set/$binding/rotation/request',
+      relationship: recipient.relationship,
+      data: {},
+    ),
+    403,
+  );
+  final repair = await owner.requestRotation(first, 'recover');
+  await denied(owner.requestRotation(first, 'recover'), 409);
+  check(((await read())['monitor'] as RotationStatus).pendingId == repair);
+  await cycle('verified');
+  await denied(owner.requestRotation(first, 'recover'), 409);
+  final working = await read();
+  final verified = working['monitor'] as RotationStatus;
+  check(
+    verified.ack == repair &&
+        verified.phase == 'verified' &&
+        verified.failures == 0,
+  );
+  final at = verified.issued + 3600;
+  await owner.requestRotation(working, 'schedule', at: at);
+  await cycle('scheduled');
+  final early = await read();
+  check((early['monitor'] as RotationStatus).early == at);
+  await owner.requestRotation(early, 'cancel');
+  await cycle('cancelled');
+  await owner.requestRotation(await read(), 'emergency');
+  await cycle('verified');
+  await owner.requestRotation(await read(), 'reconcile');
+  await cycle('consistent');
+  final checked = (await read())['monitor'] as RotationStatus;
+  check(
+    checked.status['reconciliation']['status'] == 'consistent' &&
+        checked.early == null,
+  );
+  await owner.removeAgent(active, binding, 'End rotation lab');
+  await denied(owner.requestRotation(working, 'emergency'), 403);
+  stdout.writeln('ROTATED');
 }

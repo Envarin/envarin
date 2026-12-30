@@ -150,6 +150,15 @@ pub(super) enum Request {
     List {
         head: Head,
     },
+    RotationControl {
+        head: Box<Head>,
+        environment: String,
+        id: String,
+        input: String,
+        journal: String,
+        report: Box<Packet>,
+        instruction: Option<rotation::Instruction>,
+    },
     Heartbeat {
         head: Head,
         environment: String,
@@ -221,10 +230,58 @@ impl Request {
                     json!({"revision":head.revision,"anchor":head.packet.digest()?,"owner":pin(h)?,"agents":doc.agents.iter().map(|(id,b)|json!({
                     "id":id,"environment":b.environment,"client":b.instance.client,"mode":b.mode(),"expires":b.expires,
                     "pin":b.instance.expected,"subject":b.instance.subject,"rotation":b.rotation.as_ref().map(|r|&r.binding),
+                    "rotation_name":b.rotation.as_ref().and_then(|r|doc.entries.get(&r.entry)).map(|e|&e.name),
                     "pipeline_pin":b.pipeline.as_ref().map(|p|&p.expected),
                     "pipeline":b.pipeline.as_ref().map(|p|&p.client),
                 })).collect::<Vec<_>>()}),
                 )
+            }
+            Self::RotationControl {
+                head,
+                environment,
+                id,
+                input,
+                journal,
+                report,
+                instruction,
+            } => {
+                let doc = head.open(h)?;
+                let b = doc.agents.get(&id).ok_or(Error::Denied)?;
+                ensure(b.environment == environment && b.rotation.is_some())?;
+                let mut scope = vec![
+                    head.project.clone(),
+                    head.set.clone(),
+                    head.revision.to_string(),
+                    environment,
+                    id,
+                    input,
+                    head.packet.digest()?,
+                    journal,
+                ];
+                report.check(&b.instance.key.signing, "rotation-report")?;
+                let c = &report.context;
+                ensure(c.len() == 10 && c[..8] == scope)?;
+                let issued = c[8].parse::<u64>().map_err(|_| Error::Invalid)?;
+                let time = now()?;
+                ensure(issued <= time + 60 && issued < b.expires)?;
+                let status: Value = report.open(h, "rotation-report")?;
+                if let Some(command) = instruction {
+                    ensure(time < b.expires && time <= issued + 300 && status["control"] == true)?;
+                    command.validate(time, b.expires)?;
+                    if matches!(command.operation.as_str(), "emergency" | "schedule") {
+                        ensure(status["emergency"] == true)?;
+                    }
+                    scope.extend([time.to_string(), command.id.clone()]);
+                    let request = Packet::seal(
+                        h,
+                        &b.instance.key.encryption,
+                        "rotation-request",
+                        scope,
+                        &command,
+                    )?;
+                    return Ok(json!({"receipt":request.digest()?,"packet":request}));
+                }
+                Ok(json!({"issued":issued,"status":status,"ack":c[9]}))
             }
             Self::Heartbeat {
                 head,
@@ -295,8 +352,10 @@ impl Request {
                 if mode == "rotate" {
                     ensure(job.machine.is_none() && candidate.is_none() && previous.is_none())?;
                     let rotation: RotationScope = job.packet.open(h, "agent-input")?;
-                    return Ok(json!({"rotation":rotation,"project":c[0],"pin":c[10],
-                        "input":digest,"revision":c[2],"expires":c[14]}));
+                    return Ok(
+                        json!({"rotation":rotation,"project":c[0],"pin":c[10],"owner":job.owner,"anchor":c[9],
+                        "input":digest,"revision":c[2],"expires":c[14]}),
+                    );
                 }
                 let data: Projection = job.packet.open(h, "agent-input")?;
                 let assessment = schema::assess_rows(&data.layers, &environment, &data.rows).0;
@@ -631,6 +690,59 @@ mod tests {
             input.open::<Value>(&agent, "agent-input")?,
             json!({"entry":"one","binding":"handle","policy":"digest"})
         );
+        // A report and its response are usable only at the same journal head.
+        let mut scope = vec![
+            "project".into(),
+            "set".into(),
+            "1".into(),
+            "prod".into(),
+            "id".into(),
+            input.digest()?,
+            packet.digest()?,
+            "first".into(),
+        ];
+        let sealed = rotation::Request::Report {
+            owner: contact(&owner),
+            expected: pin(&owner)?,
+            scope: scope.clone(),
+            ack: "-".into(),
+            status: json!({"control":true,"emergency":true}),
+        }
+        .execute(&agent)?;
+        let command = json!({"operation":"recover","id":uuid()?});
+        let control = |journal: &str| -> Result<Value> {
+            Request::RotationControl {
+                head: Box::new(Head {
+                    project: "project".into(),
+                    set: "set".into(),
+                    revision: 1,
+                    packet: packet.clone(),
+                }),
+                environment: "prod".into(),
+                id: "id".into(),
+                input: input.digest()?,
+                journal: journal.into(),
+                report: Box::new(serde_json::from_value(sealed["packet"].clone()).unwrap()),
+                instruction: Some(serde_json::from_value(command.clone()).unwrap()),
+            }
+            .execute(&owner)
+        };
+        assert!(control("second").is_err());
+        let signed = control("first")?;
+        let receive = |scope: Vec<String>, signer: &Holder| -> Result<Value> {
+            rotation::Request::Receive {
+                owner: contact(signer),
+                expected: pin(signer)?,
+                scope,
+                packet: serde_json::from_value(signed["packet"].clone()).unwrap(),
+                expires: now()? + 60,
+            }
+            .execute(&agent)
+        };
+        assert_eq!(receive(scope.clone(), &owner)?["id"], command["id"]);
+        assert!(receive(scope.clone(), &agent).is_err());
+        scope[7] = "second".into();
+        assert!(receive(scope, &owner).is_err());
         doc.entries
             .get_mut("one")
             .unwrap()

@@ -32,6 +32,7 @@ const _impact = {
 
 class EnrollmentDialog extends StatefulWidget {
   final String project, set, environment, scope;
+  final bool rotationOnly;
   final Future<XFile?> Function()? pick;
   const EnrollmentDialog({
     super.key,
@@ -40,6 +41,7 @@ class EnrollmentDialog extends StatefulWidget {
     required this.environment,
     required this.scope,
     this.pick,
+    this.rotationOnly = false,
   });
   @override
   State<EnrollmentDialog> createState() => _EnrollmentState();
@@ -49,7 +51,8 @@ class _EnrollmentState extends State<EnrollmentDialog> {
   final form = GlobalKey<FormState>();
   final agent = _Principal();
   var pipeline = _Principal();
-  String mode = 'validate', message = '';
+  late String mode = widget.rotationOnly ? 'rotate' : 'validate';
+  String message = '';
   String? error, policyFile;
   Json? rotation;
   bool loading = false;
@@ -80,7 +83,7 @@ class _EnrollmentState extends State<EnrollmentDialog> {
         );
         final policy = jsonDecode(raw) as Json;
         policyFile =
-            '${file.name}  ·  Emergency rotation ${policy["emergency"] ? "enabled" : "disabled"}';
+            '${file.name}  ·  Emergency rotation ${policy["emergency"] ? "enabled" : "disabled"}\nMaximum age ${_interval(policy['max_age_seconds'])}  ·  Renew ${_interval(policy['renew_before_seconds'] ?? 0)} early  ·  Grace ${_interval(policy['grace_seconds'] ?? 0)}  ·  ${policy['instances'].length} instances';
       } else {
         final key = jsonDecode(raw) as Json;
         if (key.length != 2 ||
@@ -234,7 +237,7 @@ class _EnrollmentState extends State<EnrollmentDialog> {
                     child: Text(option.value),
                   ),
               ],
-              onChanged: loading
+              onChanged: loading || widget.rotationOnly
                   ? null
                   : (v) => setState(() {
                       mode = v!;

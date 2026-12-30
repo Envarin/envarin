@@ -1,5 +1,26 @@
 //! Private owner and Agent checkpoints. Only routing IDs and the workflow stage are public.
+use super::super::Contact;
 use super::*;
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Instruction {
+    pub(super) operation: String,
+    pub(super) id: String,
+    at: Option<u64>,
+}
+impl Instruction {
+    pub(super) fn validate(&self, time: u64, expires: u64) -> Result<()> {
+        ensure(
+            crate::scenario::uuid(&self.id)
+                && match self.operation.as_str() {
+                    "schedule" => self.at.is_some_and(|t| t > time && t < expires),
+                    "reconcile" | "recover" | "emergency" | "cancel" => self.at.is_none(),
+                    _ => false,
+                },
+        )
+    }
+}
 
 fn purpose(delegated: bool) -> &'static str {
     if delegated {
@@ -12,6 +33,20 @@ fn purpose(delegated: bool) -> &'static str {
 #[derive(Deserialize)]
 #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
 pub(super) enum Request {
+    Report {
+        owner: Contact,
+        expected: String,
+        scope: Vec<String>,
+        ack: String,
+        status: Value,
+    },
+    Receive {
+        owner: Contact,
+        expected: String,
+        scope: Vec<String>,
+        packet: Packet,
+        expires: u64,
+    },
     Plan {
         head: Head,
         peers: Vec<Head>,
@@ -37,6 +72,43 @@ pub(super) enum Request {
 impl Request {
     pub(super) fn execute(self, h: &Holder) -> Result<Value> {
         match self {
+            Self::Report {
+                owner,
+                expected,
+                mut scope,
+                ack,
+                status,
+            } => {
+                ensure(
+                    scope.len() == 8
+                        && owner.pin()? == expected
+                        && (ack == "-" || crate::scenario::uuid(&ack)),
+                )?;
+                scope.extend([crate::scenario::unix_seconds()?.to_string(), ack]);
+                let packet = Packet::seal(h, &owner.encryption, "rotation-report", scope, &status)?;
+                Ok(json!({"receipt":packet.digest()?,"packet":packet}))
+            }
+            Self::Receive {
+                owner,
+                expected,
+                scope,
+                packet,
+                expires,
+            } => {
+                ensure(scope.len() == 8 && owner.pin()? == expected)?;
+                packet.check(&owner.signing, "rotation-request")?;
+                let c = &packet.context;
+                ensure(c.len() == 10 && c[..8] == scope)?;
+                let time = crate::scenario::unix_seconds()?;
+                let issued = c[8].parse::<u64>().map_err(|_| Error::Invalid)?;
+                ensure(
+                    issued <= time + 60 && issued >= time.saturating_sub(300) && time < expires,
+                )?;
+                let command: Instruction = packet.open(h, "rotation-request")?;
+                command.validate(time, expires)?;
+                ensure(c[9] == command.id)?;
+                Ok(json!(command))
+            }
             Self::Plan {
                 head,
                 peers,

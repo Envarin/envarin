@@ -128,6 +128,9 @@ extension AgentWorkspace on ConnectedWorkspace {
           .where((g) => g['binding'] == binding && g['environment_id'] == env)
           .toList();
       try {
+        if (a['mode'] == 'rotate' && job?['rotation_report'] != null) {
+          a['monitor'] = readRotation(doc, env, a, job);
+        }
         if (job?['heartbeat'] != null) {
           a['seen'] = _agent('heartbeat', {
             'head': doc,
@@ -146,7 +149,7 @@ extension AgentWorkspace on ConnectedWorkspace {
           a['validation'] = report['status'];
           a['ready'] = report['ready'] == true;
         }
-      } on StateError {
+      } catch (_) {
         // A bad signal must not prevent the owner from revoking the binding.
         a['invalid'] = true;
       }

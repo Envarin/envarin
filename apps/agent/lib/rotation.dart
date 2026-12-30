@@ -90,6 +90,7 @@ class RotationWorker {
       active['activated'],
       active['expires'],
     );
+    state['inspected_at'] = now();
     return active;
   }
 
@@ -188,6 +189,126 @@ class RotationWorker {
     }
   }
 
+  // Accept exactly one signed request against a journal head. Advance the
+  // encrypted journal before making any adapter call so a replay cannot run it.
+  Future<Json> managed(Json? request) async {
+    final early = state['early'];
+    final earlyDue =
+        early != null && now() >= early['at'] && doc['emergency'] == true;
+    if (request == null || state.isEmpty) {
+      if (earlyDue) {
+        final result = await tick(early['id']);
+        if (state['control']?['id'] == early['id']) {
+          state['control']['status'] = result['status'];
+          await save(phase);
+        }
+        return result;
+      }
+      return tick();
+    }
+    final id = request['id'] as String, op = request['operation'] as String;
+    requireRotation(rotationId(id));
+    final ack = <String, dynamic>{
+      'id': id,
+      'operation': op,
+      'status': 'accepted',
+      'at': now(),
+    };
+    state['control'] = ack;
+    await save(phase);
+    Json result;
+    try {
+      if (currentCheck?['status'] == 'conflict') {
+        requireRotation(op == 'reconcile' || op == 'cancel');
+      }
+      switch (op) {
+        case 'reconcile':
+          result = await reconcile();
+          state['reconciliation'] = {
+            'at': now(),
+            'status': result['status'],
+            'cycle': state['cycle'],
+            'phase': phase,
+          };
+          if (result['schedule'] != null &&
+              idle &&
+              ![
+                'conflict',
+                'uninitialized',
+                'rollout-incomplete',
+              ].contains(result['status'])) {
+            state['timing'] = result['schedule'];
+            state['inspected_at'] = now();
+          }
+        case 'recover':
+          requireRotation(!idle);
+          result = await recover();
+        case 'emergency':
+          result = await tick(id);
+        case 'schedule':
+          final at = request['at'] as int;
+          requireRotation(
+            idle &&
+                state['failures'] == 0 &&
+                doc['emergency'] == true &&
+                state['early'] == null &&
+                at > now() &&
+                at < state['timing']['due'] &&
+                (state['incidents'] as List).length < 256,
+          );
+          state['early'] = {'at': at, 'id': id};
+          result = report('scheduled');
+        case 'cancel':
+          requireRotation(state.remove('early') != null);
+          result = report('cancelled');
+        default:
+          throw const JournalFailure();
+      }
+      ack['status'] = result['status'];
+    } on JournalFailure {
+      rethrow;
+    } catch (_) {
+      ack['status'] = 'rejected';
+      result = report('rejected');
+    }
+    await save(phase);
+    // Repeated inspections must not postpone scheduled renewals or retries.
+    if (op == 'reconcile' && (earlyDue || now() >= state['next_run'])) {
+      return managed(null);
+    }
+    return result;
+  }
+
+  Json? get currentCheck {
+    final prior = state['reconciliation'];
+    return prior != null &&
+            prior['phase'] == phase &&
+            prior['cycle'] == state['cycle']
+        ? prior
+        : null;
+  }
+
+  /// Explicit allowlist for the owner. Never copy provider responses, adapter
+  /// paths, entry names, version identifiers or credential material here.
+  Json observation(bool enabled) {
+    final prior = currentCheck;
+    return {
+      'phase': phase,
+      'next_run': state['next_run'],
+      'failures': state['failures'],
+      'control': enabled,
+      'emergency': doc['emergency'],
+      'instances': policy.instances.length,
+      'inspected': state['inspected_at'],
+      'verified': state['verified_at'],
+      'timing': state['timing'],
+      'early': state['early']?['at'],
+      'last': state['control'],
+      if (prior != null)
+        'reconciliation': {'at': prior['at'], 'status': prior['status']},
+    };
+  }
+
   Future<Json> tick([String? incident]) async {
     if (incident != null)
       requireRotation(rotationId(incident) && doc['emergency'] == true);
@@ -206,6 +327,7 @@ class RotationWorker {
     if (incident != null) {
       requireRotation(incidents.length < 256);
       incidents.add(incident);
+      state.remove('early');
       // Expedite the existing overlap rather than creating a second candidate.
       state['urgent'] = true;
       state['next_run'] = 0;
@@ -228,6 +350,7 @@ class RotationWorker {
           await save(phase);
           return report('current');
         }
+        state.remove('early');
         state['previous'] = state.remove('version');
         state['cycle'] = newIdentifier();
         state['urgent'] = false;

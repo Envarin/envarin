@@ -56,7 +56,9 @@ extension _Agents on _ConnectedState {
         ],
       ),
       const SizedBox(height: 20),
-      if (current == null || list.isEmpty)
+      if (page == PageId.rotations && current != null)
+        ...rotationPanel(list.where((a) => a['mode'] == 'rotate').toList())
+      else if (current == null || list.isEmpty)
         panel(
           Padding(
             padding: const EdgeInsets.all(28),
@@ -120,6 +122,7 @@ extension _Agents on _ConnectedState {
     final result = await showDialog<Json>(
       context: context,
       builder: (_) => EnrollmentDialog(
+        rotationOnly: page == PageId.rotations,
         project: project!['id'],
         set: doc!['set'],
         environment: env,

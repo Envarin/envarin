@@ -7,6 +7,7 @@ class _AgentJournal implements RotationJournal {
   final Json job;
   _AgentJournal(this.args, this.password, this.path, this.connection, this.job);
 
+  Json? pending;
   int sequence = 0;
   String parent = 'initial';
   List<String> get scope => [
@@ -31,7 +32,11 @@ class _AgentJournal implements RotationJournal {
       return await peer.request('config', {
             'operation': {
               'type': 'rotation',
-              'request': {'action': action, 'delegated': true, ...body},
+              'request': {
+                'action': action,
+                if (action == 'seal' || action == 'open') 'delegated': true,
+                ...body,
+              },
             },
           })
           as Json;
@@ -45,7 +50,51 @@ class _AgentJournal implements RotationJournal {
     requireRotation(
       response['input'] == job['input'] && now() < int.parse(job['expires']),
     );
+    pending = response['request'] as Json?;
     return response['head'] as Json;
+  }
+
+  Json get exchange => {
+    'owner': job['owner'],
+    'expected': args[9],
+    'scope': [
+      job['project'],
+      args[6],
+      job['revision'],
+      args[7],
+      args[8],
+      job['input'],
+      job['anchor'],
+      parent,
+    ],
+  };
+
+  Future<Json?> receive() async {
+    if (pending == null) return null;
+    try {
+      return await vault('receive', {
+        ...exchange,
+        'packet': pending,
+        'expires': int.parse(job['expires']),
+      });
+    } catch (_) {
+      stderr.writeln('Stale or invalid rotation request ignored.');
+      return null;
+    }
+  }
+
+  Future<void> report(RotationWorker worker, bool enabled) async {
+    final signed = await vault('report', {
+      ...exchange,
+      'ack': worker.state['control']?['id'] ?? '-',
+      'status': worker.observation(enabled),
+    });
+    final response = await connection.request(
+      'POST',
+      '$path/report',
+      data: signed['packet'],
+    );
+    requireRotation(response['receipt'] == signed['receipt']);
   }
 
   Future<void> remember(Json packet) async {
@@ -202,12 +251,34 @@ Future<(bool, int)> rotate(
       stdout.writeln(jsonEncode(result));
       return (result['status'] == 'consistent', 30);
     }
-    final result = args.first == 'recover'
-        ? await worker.recover()
-        : await worker.tick(args.first == 'emergency' ? args[12] : null);
+    final enabled = Platform.environment['ENVARIN_ROTATION_CONTROL'] == '1';
+    final Json result;
+    if (args.first == 'recover') {
+      result = await worker.recover();
+    } else if (args.first == 'emergency') {
+      result = await worker.tick(args[12]);
+    } else {
+      result = enabled
+          ? await worker.managed(await journal.receive())
+          : await worker.tick();
+    }
+    // A telemetry interruption must not stop scheduled work.
+    try {
+      await journal.report(worker, enabled);
+    } catch (_) {
+      stderr.writeln(
+        'Rotation report unavailable. The local journal remains authoritative.',
+      );
+    }
     stdout.writeln(jsonEncode(result));
-    final delay = ((result['next_run'] as int) - journal.now()).clamp(1, 30);
-    return (result['status'] != 'retry' && result['failures'] == 0, delay);
+    final next = worker.state['early']?['at'] as int?;
+    var delay = ((result['next_run'] as int) - journal.now()).clamp(1, 30);
+    if (enabled && next != null) delay = (next - journal.now()).clamp(1, delay);
+    return (
+      !['retry', 'rejected'].contains(result['status']) &&
+          result['failures'] == 0,
+      delay,
+    );
   } finally {
     await lock.close();
   }

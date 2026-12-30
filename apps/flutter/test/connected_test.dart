@@ -24,6 +24,151 @@ void main() {
     sha256.convert(utf8.encode(jsonEncode([signing, bytes(1216)]))).bytes,
   );
   const testSet = '5a3f0590-ba32-4251-95ba-f21890ba1334';
+  final instant =
+      DateTime.utc(2026, 12, 30, 17, 40).millisecondsSinceEpoch ~/ 1000;
+  final sample = <String, dynamic>{
+    'phase': 'retiring',
+    'next_run': instant + 15,
+    'failures': 1,
+    'control': true,
+    'emergency': true,
+    'instances': 2,
+    'inspected': instant - 45,
+    'timing': {
+      'due': instant - 900,
+      'expires': instant - 180,
+      'escalate': instant - 60,
+    },
+  };
+  final report = RotationStatus(sample, instant, instant + 86400);
+  final row = <String, dynamic>{
+    'monitor': report,
+    'expires': instant + 86400,
+    'client': 'payments-rotator',
+    'rotation_name': 'PAYMENTS_TOKEN',
+    'rotation': subject,
+    'eligible': true,
+  };
+  final healthy = <String, dynamic>{
+    ...sample,
+    'phase': 'verified',
+    'failures': 0,
+    'timing': {
+      'due': instant + 86400,
+      'expires': instant + 172800,
+      'escalate': instant + 176400,
+    },
+  };
+  Widget rotationView(List<Map<String, dynamic>> rows) => MaterialApp(
+    debugShowCheckedModeBanner: false,
+    theme: theme(),
+    home: Scaffold(
+      body: Builder(
+        builder: (context) => ListView(
+          padding: const EdgeInsets.all(24),
+          children: [
+            RotationBoard(
+              agents: rows,
+              now: instant,
+              operate: (a, op) => showDialog<void>(
+                context: context,
+                builder: (_) => RotationDialog(
+                  agent: a,
+                  operation: op,
+                  scope: 'DoctorBox / Payments / Production',
+                ),
+              ),
+              setup: (_) {},
+            ),
+          ],
+        ),
+      ),
+    ),
+  );
+
+  test('Rotation windows and signed controls are independent', () {
+    RotationStatus active([Json overrides = const {}]) =>
+        RotationStatus({...healthy, ...overrides}, instant, instant + 86400);
+    expect(report.expiration(instant), 'Overdue');
+    expect(report.expiration(instant - 100), 'Expired');
+    expect(report.expiration(instant - 200), 'Due');
+    expect(active().expiration(instant), 'Current');
+    expect(active().expiration(instant + 301), 'Stale');
+    expect(active().allows('schedule', instant), isTrue);
+    expect(active({'early': instant + 100}).allows('cancel', instant), isTrue);
+    expect(active({'emergency': false}).allows('schedule', instant), isFalse);
+    expect(report.allows('recover', instant), isTrue);
+    for (final op in rotationOperations.keys) {
+      expect(active({'control': false}).allows(op, instant), isFalse);
+      expect(active().allows(op, instant + 301), isFalse);
+      expect(
+        RotationStatus(sample, instant, instant).allows(op, instant),
+        isFalse,
+      );
+      expect(
+        RotationStatus(
+          sample,
+          instant,
+          instant + 86400,
+          pendingSince: instant,
+          pendingId: subject,
+        ).allows(op, instant),
+        isFalse,
+      );
+    }
+  });
+
+  testWidgets(
+    'Recovery requires consent and conflicting reports limit actions',
+    (tester) async {
+      await tester.pumpWidget(rotationView([row]));
+      expect(find.text('Effective expiry  ·  Overdue'), findsOneWidget);
+      expect(find.text('Schedule early rotation'), findsNothing);
+      await tester.tap(find.text('Recover cycle'));
+      await tester.pumpAndSettle();
+      FilledButton sign() => tester.widget<FilledButton>(
+        find.widgetWithText(FilledButton, 'Sign request'),
+      );
+      expect(sign().onPressed, isNull);
+      await tester.ensureVisible(find.byType(Checkbox));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byType(Checkbox));
+      await tester.pumpAndSettle();
+      expect(sign().onPressed, isNotNull);
+      await tester.tap(find.text('Close'));
+      await tester.pumpAndSettle();
+      tester.view.physicalSize = const Size(360, 820);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      await tester.pumpWidget(
+        rotationView([
+          {
+            ...row,
+            'monitor': RotationStatus(
+              {
+                ...sample,
+                'reconciliation': {'at': instant, 'status': 'conflict'},
+              },
+              instant,
+              instant + 86400,
+            ),
+          },
+        ]),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('Provider conflict'), findsOneWidget);
+      expect(find.text('Check provider'), findsOneWidget);
+      expect(find.text('Rotate now'), findsNothing);
+      expect(find.text('Recover cycle'), findsNothing);
+      await tester.pumpWidget(
+        rotationView([
+          {...row, 'eligible': false},
+        ]),
+      );
+      expect(find.text('Blocked'), findsOneWidget);
+      expect(find.text('Check provider'), findsNothing);
+    },
+  );
   Json reviewRow(
     String category,
     String target,

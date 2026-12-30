@@ -42,7 +42,7 @@ Labels are unverified display metadata visible to the service. They are never us
 
 ### Review and publish governed changes
 
-Use matching client and server builds. This workflow is available in the connected web and desktop apps. The existing V20 database needs no new migration. Use synthetic data and separate browser profiles for owner and reviewer.
+Use matching client and server builds. This workflow is available in the connected web and desktop apps. Use the current V21 schema. Use synthetic data and separate browser profiles for owner and reviewer.
 
 1. As owner, open a project, choose **Changes**, select a set and choose a policy environment. The pending list and history cover the set across all environments. The environment selector controls which publication rules and reviewers you manage.
 2. Expand **Publication rules** and choose **Add reviewer**. Select a provisioned recipient and confirm the independent device code. Review authority alone does not grant configuration access. The recipient will see commit messages. Keep keys, values and sensitive operational details out of them.
@@ -56,7 +56,7 @@ See the [change control protocol](../../protocol/change-control.md) for signing,
 
 ### Compare revisions and roll back a set
 
-Use **History** on the connected owner device. Open a project and select the set to inspect. Deploy matching client and server builds. The existing V20 database needs no new migration.
+Use **History** on the connected owner device. Open a project and select the set to inspect. Deploy matching client and server builds. Use the current V21 schema.
 
 1. Choose a revision and environment on each side under **Compare configurations**. Compare two environments at the same revision, two versions of one environment or any combination in this set. **Swap sides** reverses the direction. Turn off **Differences only** to show matching entries.
 2. The local Rust engine compares effective entries by name and returns change labels and origin information. Both configuration and secret values remain hidden in this view. A rename appears as removal and addition. **Source changed** means the value matches but the origin, entry identity or reference revision changed. Set-wide flags cover changes to entries, links, defaults, schemas, Agent assignments and the title, even when the selected environments look identical.
@@ -119,7 +119,7 @@ Choose a concrete environment under **Configuration → Sharing policy**. Use **
 
 An owner can opt into [unattended redistribution](../../protocol/agent-v1.md#unattended-grant-redistribution) for an individual share. First enroll a dedicated [redistribution Agent](#manage-customer-operated-agents). In **Manage shares**, select the intended Agent by client and binding ID when sharing. Pinning disables delegation. Selecting no Agent uses owner delivery. After a policy change or a new secret review, select the binding again to resume Agent delivery.
 
-Publishing from the updated CLI or connected workspace triggers delivery on the owner device after publication. A failed delivery leaves that grant stale. Use **Retry delivery** after one missed revision or explicitly review and refresh a longer gap. Pre-upgrade grants remain manual until explicitly replaced. Use the matching server with migrations through V20. See the [distribution protocol](../../protocol/configuration-v1.md#managed-distribution).
+Publishing from the updated CLI or connected workspace triggers delivery on the owner device after publication. A failed delivery leaves that grant stale. Use **Retry delivery** after one missed revision or explicitly review and refresh a longer gap. Pre-upgrade grants remain manual until explicitly replaced. Use the matching server with migrations through V21. See the [distribution protocol](../../protocol/configuration-v1.md#managed-distribution).
 
 ### Manage customer-operated Agents
 
@@ -132,6 +132,18 @@ Use the connected desktop or web app with the project owner's relationship and d
 5. For redistribution, use **Delegate access** to select a provisioned recipient, verify their device and confirm the rights for this set. Only explicitly delegated shares renew. Pinned snapshots cannot be delegated. Use **Recipient access** for secret review, policy renewal and individual withdrawal.
 6. Monitor the last signed check-in, expiry and mode-specific results. The active page checks every 30 seconds. **Overdue** means the last verified check-in is older than two minutes. A new revision waits for its own check-in. Validation, queued deliveries and rotation progress are independent of connectivity.
 7. **Revoke** removes the specific binding on publication and prevents further work. Review existing shares separately. Stop the process and disable a retired service account on the customer side. Previously disclosed data cannot be recalled.
+
+### Monitor and manage secret rotation
+
+Use matching web or desktop, server and Agent builds with schema V21. On the owner device open **Secret rotation** and choose a set and environment. The page refreshes every 30 seconds.
+
+1. For a provider-managed credential, follow the [rotation setup](../../protocol/agent-rotation.md#authorize-a-single-entry) in a dedicated set. Save the environment-specific handle as a secret. Expand **Policy setup and entry IDs** to locate the IDs for the operator manifest. Select **Enroll Agent**, check the policy timing and complete publication. **Operator setup** shows the assignment details.
+2. Run the customer Agent in `watch` mode. By default it reports status and follows the approved policy on its own. Set `ENVARIN_ROTATION_CONTROL=1` on that process to accept signed owner requests. Credentials and adapter tokens stay on the customer side.
+3. Compare the renewal window, effective expiry, last provider inspection and assignment expiry in UTC. A recent signed report can describe an older provider observation. Check the phase and failures separately. **Check provider** requests a fresh comparison against the journal and deployments.
+4. **Schedule early rotation** sets a single earlier UTC start. **Cancel early rotation** removes only that start. **Rotate now** starts or accelerates a cycle. Both early and emergency starts require the approved emergency flag. Deployment adoption and retirement checks still apply.
+5. For a failed cycle, check the provider first. **Recover cycle** requests immediate recovery of the same candidate. Confirm the scope, sign and compare the returned request ID with the signed Agent response. If the request times out, refresh and check the journal before retrying. Resolve a provider conflict with the operator and check again.
+
+Use the [owner coordinator](../../protocol/secret-rotation.md) for credentials stored as values inside configuration revisions. Its approval and publication flow is separate.
 
 ### Recertify environment access
 
