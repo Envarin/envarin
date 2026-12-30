@@ -65,11 +65,21 @@ class Distribution {
     return packet;
   }
 
+  Future<List<Json>> distributors(Json head, String env) async {
+    final result = await local({
+      'action': 'distributors',
+      'head': head,
+      'environment': _id(env),
+    });
+    return (result['agents'] as List).cast<Json>();
+  }
+
   Future<Json> share(
     Json head,
     Json access,
     String rights, {
     bool pinned = false,
+    String? binding,
   }) async {
     final b = access['record']['binding'];
     final env = _id(b[1]);
@@ -87,6 +97,7 @@ class Distribution {
       'rights': rights,
       'policy': policy,
       'pinned': pinned,
+      if (binding != null) 'binding': _id(binding),
     });
     return _publish(head, b[3], sealed);
   }
@@ -107,8 +118,20 @@ class Distribution {
     return result;
   }
 
-  Future<Json> receipt(String set, String grant) async =>
-      await api('GET', 'sets/${_id(set)}/continuations/${_id(grant)}') as Json;
+  Future<Json> receipt(String set, String grant) async {
+    final packet =
+        await api('GET', 'sets/${_id(set)}/continuations/${_id(grant)}')
+            as Json;
+    // A valid receipt for another invitation must not populate this review.
+    final scope = packet['context'];
+    if (scope is! List ||
+        scope.length < 7 ||
+        scope[1] != set ||
+        scope[6] != grant) {
+      throw const FormatException();
+    }
+    return packet;
+  }
 
   Future<List<String>> pending(Json head, String grant) async {
     final packet = await receipt(head['set'], grant);
@@ -127,7 +150,7 @@ class Distribution {
     final set = _id(head['set']), invite = _id(grant['invitation']);
     final packet = await receipt(set, grant['id']);
     final record = await api('GET', 'access/$invite') as Json;
-    if (record['binding'][3] != invite || packet['context'][6] != grant['id'])
+    if (record['binding'][3] != invite || packet['context'][3] != invite)
       throw const FormatException();
     final sealed = await local({
       'action': 'renew',

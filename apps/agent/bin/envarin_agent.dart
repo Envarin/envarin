@@ -15,8 +15,8 @@ part 'rotation_commands.dart';
 part 'incident_commands.dart';
 
 const usage =
-    '''envarin-agent init DIR LABEL ISSUER API CLIENT SET ENV BINDING OWNER_PIN validate|refresh|rotate REV ANCHOR MIN_APPROVALS MIN_INTERNAL [OWNER_ORG] [--witness ARCHIVE PIN MAX_AGE_SECONDS]
-envarin-agent once|watch DIR LABEL ISSUER API CLIENT SET ENV BINDING OWNER_PIN validate|refresh
+    '''envarin-agent init DIR LABEL ISSUER API CLIENT SET ENV BINDING OWNER_PIN validate|refresh|redistribute|rotate REV ANCHOR MIN_APPROVALS MIN_INTERNAL [OWNER_ORG] [--witness ARCHIVE PIN MAX_AGE_SECONDS]
+envarin-agent once|watch DIR LABEL ISSUER API CLIENT SET ENV BINDING OWNER_PIN validate|refresh|redistribute
 envarin-agent once|watch|reconcile|recover DIR LABEL ISSUER API CLIENT SET ENV BINDING OWNER_PIN rotate POLICY_FILE
 envarin-agent attest DIR LABEL ISSUER API CLIENT SET ENV BINDING OWNER_PIN rotate POLICY_FILE BUILD_SHA RUN_ID-ATTEMPT
 envarin-agent emergency DIR LABEL ISSUER API CLIENT SET ENV BINDING OWNER_PIN rotate POLICY_FILE INCIDENT_UUID
@@ -112,6 +112,53 @@ Future<(bool, int)> check(
       if (progress['advanced'] != rev) throw const Rejected();
       outcome = await local(args, password, task: task);
     }
+    if (mode == 'redistribute') {
+      final queue =
+          await connection.request('GET', '$path/redistribution') as List;
+      var refreshed = 0, review = 0, failed = 0;
+      for (final parent in queue.toSet()) {
+        if (parent is! String ||
+            !RegExp(
+              r'^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$',
+            ).hasMatch(parent))
+          throw const Rejected();
+        try {
+          final route = '$path/redistribution/$parent';
+          final request = await connection.request('GET', route) as Json;
+          if (request.remove('input') != outcome['input'] ||
+              request['parent'] != parent)
+            throw const Rejected();
+          final result = await local(
+            args,
+            password,
+            task: {...task, 'delivery': request},
+          );
+          if (result['delivery'] is! Json || result['digest'] is! String)
+            throw const Rejected();
+          final ack = await connection.request(
+            'POST',
+            route,
+            data: result['delivery'],
+          );
+          if (ack['receipt'] != result['digest']) throw const Rejected();
+          refreshed++;
+          if (result['review'] == true) review++;
+        } catch (_) {
+          // A concurrent withdrawal or policy change only blocks this grant.
+          failed++;
+        }
+      }
+      stdout.writeln(
+        jsonEncode({
+          'operation': 'redistribute',
+          'revision': outcome['revision'],
+          'refreshed': refreshed,
+          'review': review,
+          'failed': failed,
+        }),
+      );
+      return (failed == 0 && review == 0, 30);
+    }
     if (mode == 'rotate')
       return await rotate(args, password, connection, path, outcome);
     if (outcome.containsKey('preview')) {
@@ -203,7 +250,7 @@ Future<void> main(List<String> args) async {
         'watch',
         if (rotation) ...['emergency', 'reconcile', 'recover', 'attest'],
       ].contains(args.first) ||
-      !['validate', 'refresh', 'rotate'].contains(args[10]) ||
+      !['validate', 'refresh', 'rotate', 'redistribute'].contains(args[10]) ||
       !args.sublist(6, 9).every(uuid.hasMatch)) {
     stderr.writeln(usage);
     exitCode = 64;

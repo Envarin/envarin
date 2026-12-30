@@ -158,6 +158,7 @@ struct Task {
     authorization: Proof,
     previous: Option<Packet>,
     candidate: Option<Box<Packet>>,
+    delivery: Option<distribution::Delivery>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -178,6 +179,8 @@ struct State {
     replaces: Option<String>,
     previews: BTreeSet<String>,
     last_preview: Option<(String, Value)>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    deliveries: BTreeMap<String, (u32, String)>,
 }
 
 impl State {
@@ -208,6 +211,7 @@ impl State {
             authorization,
             previous,
             candidate,
+            delivery,
         } = task;
         let c = &job.packet.context;
         let time = now()?;
@@ -244,6 +248,17 @@ impl State {
             ensure(previous.is_none() && candidate.is_none())?;
             return Ok(json!({"advanced":rev}));
         }
+        if a.mode == "redistribute" {
+            ensure(previous.is_none() && candidate.is_none() && job.machine.is_none())?;
+            return distribution::dispatch(
+                h,
+                &job.owner,
+                &job.packet,
+                delivery,
+                &mut self.deliveries,
+            );
+        }
+        ensure(delivery.is_none())?;
         let prior = previous.as_ref().map(Packet::digest).transpose()?;
         if let Some(packet) = &previous {
             packet.check(&h.0.public(), "agent-result")?;
@@ -354,7 +369,10 @@ pub(crate) fn process(
     ensure(
         a.id.len() == 36
             && a.id.bytes().all(|b| b.is_ascii_hexdigit() || b == b'-')
-            && matches!(a.mode.as_str(), "validate" | "refresh" | "rotate"),
+            && matches!(
+                a.mode.as_str(),
+                "validate" | "refresh" | "rotate" | "redistribute"
+            ),
     )?;
     let name = format!("agent-{label}-{}.json", a.id);
     let binding = fingerprint(&(VERSION, "agent-assignment", pin(h)?, a))?;
@@ -391,6 +409,7 @@ pub(crate) fn process(
                 replaces: None,
                 previews: BTreeSet::new(),
                 last_preview: None,
+                deliveries: BTreeMap::new(),
             };
             (state, json!({"checkpoint":revision}), false)
         }
@@ -557,6 +576,7 @@ mod tests {
             replaces: None,
             previews: BTreeSet::new(),
             last_preview: None,
+            deliveries: BTreeMap::new(),
         };
         assert!(state.link(5, "b", "a", "second".into()).is_err());
         assert!(state.link(4, "other", "-", "first".into()).is_err());

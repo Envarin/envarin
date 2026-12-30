@@ -73,3 +73,21 @@ An owner receipt contains the policy version, sealed comparison material for rel
 After a successful publication the owner client checks every updated set, including downstream sets. For each eligible grant, Rust authenticates its previous receipt, the environment policy, the new revision and the provisioned recipient. It uses the original code and rights from the owner-signed receipt and checks the immediate predecessor digest. The server verifies both signatures, current policy and head digests, exact live predecessor and invitation under lock before replacing one grant. Expiry, suspension, revocation and device checks still apply. Pinned older revisions allow reads only. An explicit `share SET REV INVITE CODE RIGHTS [pinned]` replaces any existing grant.
 
 Publication and per-recipient delivery are separate transactions. A pending change has no delivery. An interrupted or unsupported publisher leaves older unpinned views unreadable. Retry a one-revision gap or use explicit sharing. Neither the server nor the CI refresh Agent has general owner signing authority. Distribution events are permanent witness records. Operators see routing, versions, delivery mode and whether review is needed. Clients still depend on server freshness between independent witness checks. This proof of concept does not provide an offline rollback checkpoint for every owner session.
+
+## Delegated delivery
+
+The owner enrolls a dedicated `redistribute` assignment in the signed configuration graph. Every published revision carries the resolved environment view, title, readiness and defaults encrypted to that Agent in a governed `agent-input`. No interactive owner login is required at delivery time. Pinned, manual, ordinary follow grants and other Agent modes are excluded.
+
+The first view and continuation are signed by the owner. Its `redistribution` mandate encrypts the recipient public keys, initial snapshot and scoped policy to the Agent. Its signed context contains the seven initial view fields, environment, assignment ID, Agent pin, expiry, policy digest and owner pin. The policy digest must match the current environment version. A policy edit requires reauthorization, including when a different override changed.
+
+The Agent verifies the anchored revision chain, approval evidence, assignment, expiry and optional witness before opening a delivery. It compares the latest published projection with the last delivered snapshot. Offline edits need no intermediate deliveries. Withheld entries stay withheld, including their names. The signed local checkpoint records the last observed parent revision and digest per invitation, rejecting older or conflicting parents. It supports up to 2,048 distinct invitations per assignment. Keep the checkpoint with the device.
+
+| Packet | Context and destination |
+| --- | --- |
+| `view` | Seven view fields plus mandate digest, sealed to the authorized recipient |
+| `redistribution-progress` | Thirteen continuation fields plus mandate digest, sealed to the Agent for the next comparison |
+| `continuation` | Progress context plus progress digest, sealed to the owner for review |
+
+The recipient checks the owner signature, Agent pin, matching scope, rights and mandate digest, then the Agent signature. The owner checks the same chain for review. The API locks the current set, job, invitation and policy before accepting a signed replacement of the exact prior grant. Only one racing response can succeed. If the reply is lost, the next poll skips an already delivered grant. A retry of an uncommitted delivery may generate fresh ciphertext. The witnessed distribution event retains the mandate and sealed progress alongside the receipt.
+
+The customer trusts the Agent to handle the effective configuration and enforce the projection policy. Current membership, revocation and policy freshness at delivery depend on the live service. The optional revision witness does not independently prove current grant eligibility. Use matching clients for delegated shares.

@@ -52,6 +52,8 @@ Choose a concrete environment under **Configuration → Sharing policy**. Use **
 
 **Review** withholds the affected entries without blocking other reads. Export is blocked while any entries are withheld. A rename is held for review. Pending items stay withheld across later edits. Explicitly sharing the revision approves **all** current entries covered by the newly selected rights. Use **Pin this revision** for a fixed snapshot. Once superseded it supports reads only.
 
+An owner can opt into [unattended redistribution](../../protocol/agent-v1.md#unattended-grant-redistribution) for an individual share. Enroll a dedicated Agent through the CLI first. In **Manage shares**, select the intended Agent by client and binding ID when sharing. Pinning disables delegation. Selecting no Agent uses owner delivery. After a policy change or a new secret review, select the binding again to resume Agent delivery.
+
 Publishing from the updated CLI or connected workspace triggers delivery on the owner device after publication. A failed delivery leaves that grant stale. Use **Retry delivery** after one missed revision or explicitly review and refresh a longer gap. Pre-upgrade grants remain manual until explicitly replaced. Use the matching server and migration V19. See the [distribution protocol](../../protocol/configuration-v1.md#managed-distribution).
 
 ### Existing test installation

@@ -395,6 +395,7 @@ dependencies = [
  "ed25519-dalek",
  "getrandom",
  "hpke",
+ "js-sys",
  "ml-dsa",
  "rand_chacha",
  "serde",

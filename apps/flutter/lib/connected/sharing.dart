@@ -290,6 +290,10 @@ extension _Sharing on _ConnectedState {
           'revision': set['head'],
           'title': title,
           'grant': grant,
+          'agents': await ws.distribution.distributors(
+            doc,
+            row['environment_id'],
+          ),
           if (grant?['pending'] == true && grant?['stale'] == false)
             'pendingNames': await ws.distribution.pending(doc, grant!['id']),
         });
@@ -306,7 +310,9 @@ extension _Sharing on _ConnectedState {
     final record = await ws.evidence(row);
     if (!mounted || session == null) return;
     final selection =
-        await showDialog<({String code, Set<String> rights, bool pinned})>(
+        await showDialog<
+          ({String code, Set<String> rights, bool pinned, String? binding})
+        >(
           context: context,
           builder: (_) => GrantDialog(row, record, item, ws.verifiedCode(row)),
         );
@@ -318,6 +324,7 @@ extension _Sharing on _ConnectedState {
       selection.rights,
       selection.code,
       pinned: selection.pinned,
+      binding: selection.binding,
     );
     await manage(row);
     notice =
@@ -451,6 +458,9 @@ extension _Sharing on _ConnectedState {
   Widget shareCard(Json row, Json item) {
     final outgoing = row['outgoing'] as bool;
     final Json? grant = outgoing ? item['grant'] : item;
+    final distributor = (item['agents'] as List? ?? const [])
+        .where((a) => a['id'] == grant?['binding'])
+        .firstOrNull;
     final pinned = grant?['mode'] == 'pinned';
     final stale = grant?['stale'] == true && !pinned;
     final readable =
@@ -475,6 +485,17 @@ extension _Sharing on _ConnectedState {
               grant == null ? 'Not shared' : _rights(grant['rights']),
               style: small,
             ),
+            if (grant?['mode'] == 'agent')
+              Text(
+                outgoing && distributor == null
+                    ? 'Agent removed or expired. Share again to resume updates.'
+                    : grant?['policy_changed'] == true
+                    ? 'Sharing policy changed. Share again to authorize the Agent.'
+                    : stale
+                    ? 'Waiting for delivery from ${distributor?["client"] ?? "the customer Agent"}.'
+                    : 'Updates delegated to ${distributor?["client"] ?? "the customer Agent"}.',
+                style: small,
+              ),
             if (pinned)
               Text(
                 'Pinned at revision ${grant!["revision"]}. Later revisions require a new share.',
@@ -485,7 +506,7 @@ extension _Sharing on _ConnectedState {
                 'Awaiting review  ·  ${(item["pendingNames"] as List).join(", ")}',
                 style: const TextStyle(color: Color(0xff9a5c14)),
               ),
-            if (stale)
+            if (stale && grant?['mode'] != 'agent')
               Text(
                 outgoing
                     ? 'Grant for revision ${grant!["revision"]} is stale. Review permissions before refreshing.'
@@ -812,6 +833,7 @@ class _GrantDialogState extends State<GrantDialog> {
   String input = '';
   // Every new grant needs an explicit choice, including revision refreshes.
   final rights = <String>{};
+  String? binding;
   late bool pinned = widget.item['grant']?['mode'] == 'pinned';
   @override
   Widget build(BuildContext context) => AlertDialog(
@@ -851,8 +873,25 @@ class _GrantDialogState extends State<GrantDialog> {
                 style: small,
               ),
               value: pinned,
-              onChanged: (v) => setState(() => pinned = v!),
+              onChanged: (v) => setState(() {
+                pinned = v!;
+                if (pinned) binding = null;
+              }),
             ),
+            if (!pinned)
+              for (final agent in widget.item['agents'] as List? ?? const [])
+                CheckboxListTile(
+                  contentPadding: EdgeInsets.zero,
+                  dense: true,
+                  title: Text('Delegate updates to ${agent["client"]}'),
+                  subtitle: Text(
+                    'Only for this share and policy version. Binding ${agent["id"]}',
+                    style: small,
+                  ),
+                  value: binding == agent['id'],
+                  onChanged: (v) =>
+                      setState(() => binding = v! ? agent['id'] : null),
+                ),
             for (final permission in grantLabels.entries)
               CheckboxListTile(
                 contentPadding: EdgeInsets.zero,
@@ -898,6 +937,7 @@ class _GrantDialogState extends State<GrantDialog> {
                     code: widget.verified ?? input,
                     rights: Set<String>.of(rights),
                     pinned: pinned,
+                    binding: binding,
                   ));
               }
             : null,

@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'dart:typed_data';
 import 'package:file_selector/file_selector.dart';
 import 'package:envarin_crypto/account.dart';
+import 'package:envarin_crypto/distribution.dart';
 import 'package:envarin_lab/connected/auth.dart';
 import 'package:envarin_lab/connected/forms.dart';
 import 'package:envarin_lab/connected/screen.dart';
@@ -17,6 +18,28 @@ void main() {
     'https://api.example',
     'https://web.example',
   );
+  test('a different grant receipt cannot populate the owner review', () async {
+    const set = '00000000-0000-4000-8000-000000000001';
+    const grant = '00000000-0000-4000-8000-000000000002';
+    final distribution = Distribution(
+      (method, path, [data]) async => <String, dynamic>{
+        'context': [
+          'project',
+          set,
+          '2',
+          'invite',
+          'code',
+          'secret.read',
+          'other-grant',
+        ],
+      },
+      (_) => fail('Unexpected decryption'),
+    );
+    await expectLater(
+      distribution.pending({'set': set}, grant),
+      throwsFormatException,
+    );
+  });
   test('only trusted origins and single-use issuer-bound callbacks', () {
     for (final bad in [
       'http://id.example',
@@ -210,7 +233,7 @@ void main() {
     tester.view.physicalSize = const Size(1440, 1600);
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.reset);
-    ({String code, Set<String> rights, bool pinned})? result;
+    ({String code, Set<String> rights, bool pinned, String? binding})? result;
     await tester.pumpWidget(
       MaterialApp(
         home: Builder(
@@ -219,7 +242,12 @@ void main() {
               onPressed: () async {
                 result =
                     await showDialog<
-                      ({String code, Set<String> rights, bool pinned})
+                      ({
+                        String code,
+                        Set<String> rights,
+                        bool pinned,
+                        String? binding,
+                      })
                     >(
                       context: ctx,
                       builder: (_) => GrantDialog(
@@ -231,6 +259,9 @@ void main() {
                         {'binding': List.filled(14, 'id')},
                         {
                           'title': 'Shared',
+                          'agents': [
+                            {'id': 'binding', 'client': 'lab-agent'},
+                          ],
                           'revision': 2,
                           'grant': {'rights': 'config.read,secret.read,export'},
                         },
@@ -260,6 +291,12 @@ void main() {
       isNull,
     );
     expect(option('Export configuration').onChanged, isNull);
+    await tap('Delegate updates to lab-agent');
+    await tap('Pin this revision');
+    expect(find.text('Delegate updates to lab-agent'), findsNothing);
+    await tap('Pin this revision');
+    expect(option('Delegate updates to lab-agent').value, isFalse);
+    await tap('Delegate updates to lab-agent');
     await tap('See secret names only');
     await tap('Read secret names and values');
     expect(option('See secret names only').value, isFalse);
@@ -275,6 +312,7 @@ void main() {
     await tap('Encrypt and share');
     expect(result!.code, code);
     expect(result!.pinned, isFalse);
+    expect(result!.binding, 'binding');
     expect(result!.rights, {'secret.read'});
   });
   test('device file round trip, encrypted edits and redacted reads', () async {

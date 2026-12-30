@@ -4,9 +4,15 @@
 pub(crate) mod trust;
 use super::super::Contact;
 use super::*;
+#[cfg(not(target_arch = "wasm32"))]
 use std::time::{SystemTime, UNIX_EPOCH};
 
 const DAY: u64 = 86400;
+#[cfg(target_arch = "wasm32")]
+fn now() -> Result<u64> {
+    Ok((js_sys::Date::now() / 1000.) as u64)
+}
+#[cfg(not(target_arch = "wasm32"))]
 fn now() -> Result<u64> {
     Ok(SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -37,6 +43,8 @@ pub(super) struct Binding {
     expires: u64,
     #[serde(skip_serializing_if = "Option::is_none")]
     rotation: Option<RotationScope>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    redistribute: bool,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -131,6 +139,8 @@ pub(super) enum Request {
         instance: Principal,
         pipeline: Option<Principal>,
         rotation: Option<RotationScope>,
+        #[serde(default)]
+        redistribute: bool,
     },
     Remove {
         head: Head,
@@ -172,7 +182,9 @@ impl Request {
                 instance,
                 pipeline,
                 rotation,
+                redistribute,
             } => {
+                ensure(!redistribute || (rotation.is_none() && pipeline.is_none()))?;
                 ensure(rotation.is_none() || pipeline.is_none())?;
                 instance.check(h)?;
                 if let Some(ci) = &pipeline {
@@ -188,6 +200,7 @@ impl Request {
                     instance,
                     pipeline,
                     rotation,
+                    redistribute,
                     expires: now()? + 30 * DAY,
                 };
                 references::Graph::open(h, *head, peers)?.bind(h, id, Some(binding))
@@ -338,8 +351,17 @@ impl Projection {
 }
 
 impl Binding {
+    pub(super) fn distributor(&self, env: &str) -> Result<(&Contact, u64)> {
+        ensure(self.redistribute && self.environment == env && self.expires > now()?)?;
+        Ok((&self.instance.key, self.expires))
+    }
+    pub(super) fn label(&self) -> &str {
+        &self.instance.client
+    }
     fn mode(&self) -> &'static str {
-        if self.rotation.is_some() {
+        if self.redistribute {
+            "redistribute"
+        } else if self.rotation.is_some() {
             "rotate"
         } else if self.pipeline.is_some() {
             "refresh"
@@ -398,6 +420,28 @@ impl Document {
                 b.mode().into(),
                 b.expires.to_string(),
             ];
+            if b.redistribute {
+                ensure(b.rotation.is_none() && b.pipeline.is_none())?;
+                let (report, defaults) = self.assess(env);
+                let projection = json!({"title":self.title,"view":self.view(env, Some("config.read,secret.read")),
+                    "ready":report["ready"],"defaults":defaults});
+                let packet = Packet::seal(
+                    h,
+                    &b.instance.key.encryption,
+                    "agent-input",
+                    scope,
+                    &projection,
+                )?;
+                digests.insert(format!("agent/{id}"), packet.digest()?);
+                ensure(
+                    jobs.insert(
+                        id.clone(),
+                        json!({"packet":packet,"agent":b.instance.key,"machine":null}),
+                    )
+                    .is_none(),
+                )?;
+                continue;
+            }
             // Rotation receives only a capability for a stable provider handle.
             // Never project the environment or include a CI recipient in this mode.
             if let Some(rotation) = &b.rotation {
@@ -466,7 +510,7 @@ impl Document {
         let mut ready = true;
         let mut results = BTreeMap::new();
         for (id, b) in &self.agents {
-            if b.environment != env || b.rotation.is_some() {
+            if b.environment != env || b.rotation.is_some() || b.redistribute {
                 continue;
             }
             let time = now()?;
@@ -532,6 +576,7 @@ mod tests {
                     expected: pin(&agent)?,
                 },
                 pipeline: None,
+                redistribute: false,
                 expires: now()? + DAY,
                 rotation: Some(RotationScope {
                     entry: "one".into(),
@@ -629,6 +674,7 @@ mod tests {
                 environment: "prod".into(),
                 instance: principal(&agent, "agent")?,
                 pipeline: Some(principal(&ci, "ci")?),
+                redistribute: false,
                 expires: now()? + DAY,
                 rotation: None,
             },

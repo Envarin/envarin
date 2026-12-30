@@ -462,13 +462,13 @@ impl Access {
             &grant.signature,
         )
     }
-    fn check_view(&self, packet: &Packet, set: &str) -> Result<()> {
+    fn check_view(&self, packet: &distribution::Delivered, set: &str) -> Result<()> {
         let c = &packet.context;
         let b = &self.record.binding;
         ensure(
-            c.len() == 7 && c[0] == b[0] && c[1] == set && c[3] == b[3] && c[4] == self.expected,
+            c.len() >= 7 && c[0] == b[0] && c[1] == set && c[3] == b[3] && c[4] == self.expected,
         )?;
-        packet.check(&self.record.owner.signing, "view")
+        packet.verify(&self.record.owner, Some(&b[1]))
     }
 }
 
@@ -547,7 +547,7 @@ enum Command {
         access: Box<Access>,
         set: String,
         revision: u32,
-        view: Packet,
+        view: distribution::Delivered,
     },
     New {
         project: String,
@@ -583,13 +583,13 @@ enum Command {
     Read {
         access: Box<Access>,
         set: String,
-        view: Packet,
+        view: distribution::Delivered,
         reveal: bool,
     },
     Propose {
         access: Box<Access>,
         set: String,
-        view: Packet,
+        view: distribution::Delivered,
         kind: Kind,
         proposal: String,
         entry: String,
@@ -599,7 +599,7 @@ enum Command {
         head: Head,
         peers: Vec<Head>,
         access: Box<Access>,
-        view: Packet,
+        view: distribution::Delivered,
         proposal: Packet,
         id: String,
         apply: bool,
@@ -781,7 +781,7 @@ impl Command {
                         .split(',')
                         .any(|r| r == format!("{}.write", kind.name())),
                 )?;
-                let mut context = view.context;
+                let mut context = view.context[..7].to_vec();
                 context.extend([kind.name().into(), proposal]);
                 Ok(json!(Packet::seal(
                     h,
@@ -806,7 +806,7 @@ impl Command {
                 let c = &proposal.context;
                 ensure(
                     c.len() == 9
-                        && c[..7] == view.context
+                        && c[..7] == view.context[..7]
                         && c[0] == head.project
                         && c[2] == head.revision.to_string()
                         && c[8] == id,

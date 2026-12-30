@@ -360,7 +360,7 @@ impl Policy {
 impl Document {
     // Always check the full effective owner view. Project to a recipient only
     // afterwards. Exclusions, unset secrets and explicit empty values win over defaults.
-    fn assess(&self, env: &str) -> (Value, Vec<Value>) {
+    pub(super) fn assess(&self, env: &str) -> (Value, Vec<Value>) {
         let view = self.view(env, None);
         let Some(rows) = view["entries"].as_array() else {
             return (blocked(issue("deployment", 0, "invalid-view")), vec![]);

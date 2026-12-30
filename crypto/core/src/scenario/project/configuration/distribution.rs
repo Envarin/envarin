@@ -1,6 +1,11 @@
-//! Owner-only policy and comparison material. The service never receives an
+//! Encrypted policy and comparison material. The service never receives an
 //! entry identifier, name, plaintext digest or value in distribution metadata.
+use super::super::Contact;
 use super::*;
+mod delegate;
+pub(super) use delegate::Delivered;
+#[cfg(unix)]
+pub(super) use delegate::{Delivery, dispatch};
 
 #[derive(Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, default)]
@@ -58,12 +63,17 @@ pub(super) enum Request {
         environment: String,
         policy: Packet,
     },
+    Distributors {
+        head: Head,
+        environment: String,
+    },
     Issue {
         head: Head,
         access: Box<Access>,
         rights: String,
         policy: Packet,
         pinned: bool,
+        binding: Option<String>,
     },
     Renew {
         head: Head,
@@ -73,7 +83,7 @@ pub(super) enum Request {
     },
     Pending {
         head: Head,
-        receipt: Packet,
+        receipt: Delivered,
     },
 }
 
@@ -164,16 +174,24 @@ impl Request {
                 Ok(json!({"version":version,"rules":rules}))
             }
             Self::Pending { head, receipt } => {
-                receipt.check(&h.0.public(), "continuation")?;
-                let c = &receipt.context;
-                ensure(
-                    c.len() == 13
-                        && c[0] == head.project
-                        && c[1] == head.set
-                        && c[8] == head.packet.digest()?,
+                receipt.verify(
+                    &Contact {
+                        signing: h.0.public(),
+                        encryption: h.1.public(),
+                    },
+                    None,
                 )?;
+                let c = &receipt.context;
+                ensure(c[0] == head.project && c[1] == head.set && c[8] == head.packet.digest()?)?;
                 let snap: Snapshot = receipt.open(h, "continuation")?;
                 Ok(json!({"names":snap.pending.values().collect::<Vec<_>>()}))
+            }
+            Self::Distributors { head, environment } => {
+                let doc = head.open(h)?;
+                Ok(
+                    json!({"agents":doc.agents.iter().filter(|(_,b)| b.distributor(&environment).is_ok())
+                    .map(|(id,b)|json!({"id":id,"client":b.label()})).collect::<Vec<_>>()}),
+                )
             }
             Self::Issue {
                 head,
@@ -181,16 +199,27 @@ impl Request {
                 rights,
                 policy,
                 pinned,
-            } => issue(
-                h,
-                root,
-                head,
-                *access,
-                rights,
-                policy,
-                if pinned { "pinned" } else { "follow" },
-                None,
-            ),
+                binding,
+            } => {
+                ensure(!pinned || binding.is_none())?;
+                issue(
+                    h,
+                    root,
+                    head,
+                    *access,
+                    rights,
+                    policy,
+                    if pinned {
+                        "pinned"
+                    } else if binding.is_some() {
+                        "agent"
+                    } else {
+                        "follow"
+                    },
+                    binding,
+                    None,
+                )
+            }
             Self::Renew {
                 head,
                 record,
@@ -222,6 +251,7 @@ impl Request {
                     c[5].clone(),
                     policy,
                     "follow",
+                    None,
                     Some((c[6].clone(), snap)),
                 )
             }
@@ -238,12 +268,13 @@ fn issue(
     rights: String,
     policy: Packet,
     mode: &str,
+    binding: Option<String>,
     prior: Option<(String, Snapshot)>,
 ) -> Result<Value> {
     access.validate(h, root, true)?;
     let b = &access.record.binding;
     ensure(head.project == b[0] && rights_valid(&rights))?;
-    let (version, rules) = book(h, &head.project, &b[1], &policy)?;
+    let (version, mut rules) = book(h, &head.project, &b[1], &policy)?;
     let doc = head.open(h)?;
     let mut projection = if rights.split(',').any(|r| r == "export") {
         doc.ready_view(&b[1])?.0
@@ -300,7 +331,39 @@ fn issue(
         if pending { "review" } else { "clear" }.into(),
     ]);
     let receipt = Packet::seal(h, &h.1.public(), "continuation", context, &next)?;
-    Ok(json!({"view":view,"receipt":receipt}))
+    let mut result = json!({"view":view,"receipt":receipt});
+    if let Some(id) = binding {
+        let (key, expires) = doc
+            .agents
+            .get(&id)
+            .ok_or(Error::Denied)?
+            .distributor(&b[1])?;
+        ensure(key.pin()? != b[10])?;
+        let mut scope = view.context.clone();
+        scope.extend([
+            b[1].clone(),
+            id,
+            key.pin()?,
+            expires.to_string(),
+            policy.digest()?,
+            pin(h)?,
+        ]);
+        rules.sets.retain(|k, _| k == &scope[1]);
+        rules
+            .recipients
+            .retain(|k, _| k == &format!("{}/{}", scope[1], b[3]));
+        rules
+            .entries
+            .retain(|k, _| k.starts_with(&format!("{}/", scope[1])));
+        result["mandate"] = json!(Packet::seal(
+            h,
+            &key.encryption,
+            "redistribution",
+            scope,
+            &json!({"recipient":access.record.recipient,"snapshot":next,"policy":rules})
+        )?);
+    }
+    Ok(result)
 }
 
 #[cfg(test)]

@@ -1,6 +1,6 @@
 # Run a customer-operated Envarin Agent
 
-This proof of concept lets a customer validate one configuration set and environment on a machine they operate. A second mode also keeps one CI runner authorized. Use synthetic data with matching client and server checkouts. Manual CI grants remain available without an Agent.
+This proof of concept lets a customer validate one configuration set and environment on a machine they operate. Other modes renew CI authorization, rotate provider credentials or redistribute explicitly delegated shares. Use synthetic data with matching client and server checkouts. Manual CI grants remain available without an Agent.
 
 ## Choose a trust boundary
 
@@ -8,6 +8,7 @@ In validation and CI refresh modes the Agent **can decrypt effective names, valu
 
 | Mode | Work performed |
 |---|---|
+| `redistribute` | [Deliver updates to existing recipients](#unattended-grant-redistribution) under signed owner mandates. |
 | `rotate` | [Rotate a provider-managed secret](agent-rotation.md) with an opaque entry handle and a local policy. This mode receives no configuration rows. |
 | `validate` | Validate each published revision and seal a signed result to the owner. |
 | `refresh` | Also renew the named CI runner's grant and independently preview submitted contracts for the owner. |
@@ -60,7 +61,7 @@ Use a trusted Keycloak realm issuer and API origin. The lab permits loopback HTT
 ./scripts/agent.sh watch .poc/agent runner ISSUER API CLIENT SET ENV BINDING OWNER_PIN refresh
 ```
 
-Either execution style works with either mode. The local mode must match the enrollment. The Dart executable authenticates on each poll, invokes the Rust device process and checks the returned receipt. No inbound port or remote command execution is needed. Watch polls every 30 seconds, backing off up to five minutes after errors. Stop it with Ctrl+C. It keeps both supplied credentials in process memory.
+Use once or watch with validation, CI refresh or redistribution. The local mode must match the enrollment. The Dart executable authenticates on each poll, invokes the Rust device process and checks the returned receipt. No inbound port or remote command execution is needed. Watch polls every 30 seconds, backing off up to five minutes after errors. Stop it with Ctrl+C. It keeps both supplied credentials in process memory.
 
 One-shot exit 0 means the **installed** schema passed. Exit 2 means blocked or unconfigured, 1 means unavailable and 64 indicates invalid arguments. Standard output reports only the installed status, revision and operation. An operation of `preview` means a proposed contract was processed. Its assessment is visible only to the owner. Each poll handles at most one candidate for the current grant. A renewal takes priority.
 
@@ -70,6 +71,36 @@ One-shot exit 0 means the **installed** schema passed. Exit 2 means blocked or u
 - `ci-grants SET` identifies the binding responsible for each automatic grant. After a published edit, including an automatic reference update, wait for the next poll before retrying [CI submission](ci-v1.md). For unchanged revisions the Agent renews after six days. Reports and CI grants are valid for at most seven days, capped by the delegation expiry.
 - `ci-review SET SUBMISSION RECEIPT` shows the owner's local preview immediately. After a delegated build is processed, it also shows `independent`. The owner verifies the Agent signature, submission receipt and equality of the two encrypted contracts before displaying that result. A missing preview is pending or unavailable. The preview is advisory and never casts a vote. Check discrepancies with the owner, particularly new defaults for names that were absent from the projection. Only the owner sees all excluded declarations.
 - To stop delegation, publish `agent-remove SET REV BINDING`. This advances the set and invalidates the old job and automatic grant. Direct manual replacement and revocation of a live delegated grant are disabled. Disable the service client as well if necessary. After expiry, remove the binding or remove and re-enroll it before publishing a release. Removal cannot erase data already received.
+
+## Unattended grant redistribution
+
+A dedicated customer host can deliver changes while the owner is offline. **Trust this Agent with the set title, all effective entries including secrets, and applicable defaults in one environment.** It also sees the distribution rules for its delegated shares. Its service login alone cannot issue grants. Keep the device key separate from recipients, CI and other Agents. The owner retains the power to add recipients, increase permissions and release withheld entries.
+
+1. Build the Agent and verify its public key as above. In the owner CLI run the following command and complete any required approvals.
+
+   ```text
+   agent-redistribute SET REV ENV CLIENT SUBJECT AGENT_PIN .poc/agent.public
+   agents SET
+   ```
+
+2. Independently confirm the binding, owner pin, **published** revision and digest. Set the local approval floor to match your needs. The example follows signed policy without a higher local minimum.
+
+   ```sh
+   ./scripts/agent.sh init .poc/agent runner ISSUER API CLIENT SET ENV BINDING OWNER_PIN redistribute REV ANCHOR 0 0
+   ./scripts/agent.sh watch .poc/agent runner ISSUER API CLIENT SET ENV BINDING OWNER_PIN redistribute
+   ```
+
+3. After provisioning and verifying the recipient, choose **Delegate updates** in the sharing dialog or use the following owner command. Replace REV with the current published revision. Each explicit share authorizes the **entire current projection** within the chosen rights.
+
+   ```text
+   share SET REV INVITE CODE config.read,secret.read agent:BINDING
+   ```
+
+4. Publish an edit. Check `grants SET` for the revision, binding, pending flag and policy status. By default a changed timeout and an existing password rotation follow automatically. A new secret stays hidden until the owner reviews it and shares again. A new policy version pauses older mandates for the environment. Confirm the new rules and explicitly share again with the desired binding. Use an ordinary share to return to owner delivery.
+
+Each poll processes stale delegated grants independently. Output contains the revision and aggregate counts. Exit 2 indicates failures or withheld entries **on that pass**. An idle poll returns zero even if a previously delivered share still needs review. Watch polls again after partial failure. Checkpoint and authentication failures return 1 in once mode. Withdrawal via `unshare SET INVITE` stops that recipient. Publishing `agent-remove SET REV BINDING` stops future deliveries for the binding. Expiry also ends renewal authority. Neither operation erases previous disclosures.
+
+Redistribution performs no CI refresh or independent validation and does not count as a deployment readiness report. Export projections require the owner's signed readiness result. Use a separate validation binding for independent checks. See [the distribution protocol](configuration-v1.md#delegated-delivery) for replay handling and trust limits.
 
 ## Protocol and limits
 

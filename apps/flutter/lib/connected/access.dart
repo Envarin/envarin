@@ -124,6 +124,7 @@ extension Access on ConnectedWorkspace {
     Set<String> rights,
     String code, {
     bool pinned = false,
+    String? binding,
   }) async {
     if (!validRights(rights) ||
         row['state'] != 'active' ||
@@ -138,6 +139,7 @@ extension Access on ConnectedWorkspace {
       {'record': record, 'expected': code},
       scope,
       pinned: pinned,
+      binding: binding,
     );
     _verified[invite] = code;
   }
@@ -159,7 +161,7 @@ extension Access on ConnectedWorkspace {
     final packet =
         await _request('GET', 'sets/$set/grants/$invite/read') as Json;
     final c = packet['context'] as List;
-    if (c.length != 7 ||
+    if (c.length != (packet['authority'] == null ? 7 : 8) ||
         c[2] != grant['revision'].toString() ||
         c[5] != grant['rights'] ||
         c[6] != id(grant['id']))

@@ -14,6 +14,7 @@ schema-remove SET REV repository|project|ENV
 schema-check SET ENV FILE (preview a repository schema)
 readiness SET ENV [REV]
 agent-add SET REV ENV CLIENT SUBJECT AGENT_PIN PUBLIC_FILE [CI_CLIENT CI_SUBJECT CI_PIN CI_PUBLIC_FILE]
+agent-redistribute SET REV ENV CLIENT SUBJECT AGENT_PIN PUBLIC_FILE
 agent-rotate SET REV ENV CLIENT SUBJECT AGENT_PIN PUBLIC_FILE POLICY_FILE
 agents SET | agent-status SET ENV | agent-remove SET REV BINDING
 ci-authorize SET REV ENV CLIENT SUBJECT MACHINE_PIN PUBLIC_FILE
@@ -33,7 +34,7 @@ reviews INVITE | review-change INVITE CODE CHANGE
 vote-change INVITE CODE CHANGE RECEIPT approve|reject
 rollback SET REV OLDER_REV
 rekey SET REV [chacha20]
-share SET REV INVITE CODE RIGHTS [pinned] | grants SET | unshare SET INVITE
+share SET REV INVITE CODE RIGHTS [pinned|agent:BINDING] | grants SET | unshare SET INVITE
 read-set SET INVITE CODE [--reveal]
 propose SET INVITE CODE config|secret ENTRY
 pending SET | inspect SET PROPOSAL CODE [--reveal]
@@ -266,6 +267,14 @@ extension Configuration on Administration {
     Future<dynamic> reports(String set, String env) =>
         api('GET', 'agents/sets/$set/environments/$env');
     switch (words) {
+      case [
+            'agent-redistribute',
+            final set,
+            final rev,
+            final env,
+            ...final args,
+          ]
+          when args.length == 4:
       case ['agent-rotate', final set, final rev, final env, ...final args]
           when args.length == 5:
       case ['agent-add', final set, final rev, final env, ...final args]
@@ -279,6 +288,8 @@ extension Configuration on Administration {
         stderr.writeln(
           policy != null
               ? 'Delegate this provider binding and rollout policy for up to 30 days. Emergency rotation enabled: ${policy.doc["emergency"]}.'
+              : words.first == 'agent-redistribute'
+              ? 'For up to 30 days this Agent can decrypt the set title, all effective values and secrets, defaults and delegated sharing rules for this environment. Only explicitly delegated shares will be renewed.'
               : 'This Agent can decrypt effective names, values, secrets and applicable rules for this environment for up to 30 days.',
         );
         final id = _identifier();
@@ -288,6 +299,7 @@ extension Configuration on Administration {
           'environment': env,
           'id': id,
           'instance': await principal(args.sublist(0, 4)),
+          if (words.first == 'agent-redistribute') 'redistribute': true,
           if (policy != null)
             'rotation': policy.scope(doc['project'], set, env),
           if (args.length == 8) 'pipeline': await principal(args.sublist(4)),
@@ -1053,12 +1065,17 @@ extension Configuration on Administration {
             ...final options,
           ]
           when options.isEmpty ||
-              (options.length == 1 && options.single == 'pinned'):
+              (options.length == 1 &&
+                  (options.single == 'pinned' ||
+                      options.single.startsWith('agent:'))):
         return distribution.share(
           await head(set, expected: rev),
           await access(invite, code),
           (rights.split(',')..sort()).join(','),
-          pinned: options.isNotEmpty,
+          pinned: options.firstOrNull == 'pinned',
+          binding: options.firstOrNull?.startsWith('agent:') == true
+              ? options.single.substring(6)
+              : null,
         );
       case ['unshare', final set, final invite]:
         return api('DELETE', 'sets/$set/grants/$invite');
