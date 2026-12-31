@@ -3,6 +3,7 @@ part of 'workspace.dart';
 const grantLabels = {
   'config.read': 'Read variables',
   'delivery.read': 'See export, release and report activity',
+  'history.read': 'See value change history and authorizer names',
   'secret.name': 'See secret names',
   'secret.compare': 'Compare secrets without reading values',
   'secret.read': 'Read secret names and values',
@@ -14,6 +15,7 @@ const grantLabels = {
 bool validRights(Set<String> rights) =>
     rights.isNotEmpty &&
     rights.every(grantLabels.containsKey) &&
+    (!rights.contains('history.read') || rights.contains('delivery.read')) &&
     (!rights.contains('delivery.read') || rights.contains('config.read')) &&
     (!rights.contains('secret.compare') ||
         (rights.contains('secret.name') && !rights.contains('secret.read'))) &&

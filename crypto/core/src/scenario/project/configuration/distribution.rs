@@ -103,6 +103,58 @@ struct Snapshot {
     version: u32,
     released: BTreeMap<String, (String, String)>,
     pending: BTreeMap<String, String>,
+    // Aligned with released in BTreeMap order. Legacy receipts have no history.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    history: Vec<u32>,
+}
+
+fn entry_key(row: &Value) -> Result<String> {
+    let name = row["name"].as_str().ok_or(Error::Invalid)?;
+    Ok(row["id"]
+        .as_str()
+        .map(str::to_owned)
+        .unwrap_or_else(|| format!("default/{name}")))
+}
+
+// Only already-disclosed entries can accumulate history. The highest set bit
+// anchors the first observation. Lower bits mark value changes, newest first.
+// No old value, digest, identifier or equality capability is sent to the reader.
+fn record_history(
+    view: &mut Value,
+    next: &mut Snapshot,
+    prior: Option<&Snapshot>,
+    rights: &str,
+) -> Result<()> {
+    let permits = |right: &str| rights.split(',').any(|r| r == right);
+    if !permits("history.read") {
+        return Ok(());
+    }
+    let previous = prior.filter(|p| p.pending.is_empty() && p.history.len() == p.released.len());
+    let old: BTreeMap<_, _> = previous
+        .into_iter()
+        .flat_map(|p| p.released.iter().zip(&p.history))
+        .map(|((id, pair), bits)| (id, (pair, *bits)))
+        .collect();
+    let mut markers = BTreeMap::new();
+    for row in view["entries"].as_array_mut().ok_or(Error::Invalid)? {
+        let key = entry_key(row)?;
+        if row["kind"] == "secret" && !(permits("secret.read") || permits("secret.compare")) {
+            markers.insert(key, 0);
+            continue;
+        }
+        let current = next.released.get(&key).ok_or(Error::Invalid)?;
+        let bits = match old.get(&key) {
+            Some((prior, bits)) if *bits != 0 && prior.0 == current.0 => {
+                let anchor = bits & (1 << 31);
+                anchor | (bits << 1) | u32::from(current.1 != prior.1)
+            }
+            _ => 1,
+        };
+        row["history"] = json!(bits);
+        markers.insert(key, bits);
+    }
+    next.history = markers.into_values().collect();
+    Ok(())
 }
 
 fn compare(
@@ -121,10 +173,7 @@ fn compare(
     for item in std::mem::take(entries) {
         let name = item["name"].as_str().ok_or(Error::Invalid)?;
         // Schema defaults have no entry ID. Names stay inside the sealed receipt.
-        let key = item["id"]
-            .as_str()
-            .map(str::to_owned)
-            .unwrap_or_else(|| format!("default/{name}"));
+        let key = entry_key(&item)?;
         ensure(!next.pending.contains_key(&key) && !next.released.contains_key(&key))?;
         let identity = fingerprint(&(&item["name"], &item["kind"]))?;
         let value = fingerprint(&item["value"])?;
@@ -293,7 +342,7 @@ fn issue(
             (id, Some(snapshot))
         }
     };
-    let next = compare(
+    let mut next = compare(
         &mut projection,
         previous.as_ref(),
         &rules,
@@ -301,6 +350,7 @@ fn issue(
         &b[3],
         version,
     )?;
+    record_history(&mut projection, &mut next, previous.as_ref(), &rights)?;
     if comparison {
         use hmac::{Hmac, KeyInit, Mac};
         #[derive(Deserialize)]
@@ -415,6 +465,41 @@ mod tests {
         json!({"entries":[{"id":"a","kind":"config","name":"TIMEOUT","value":timeout},
         {"id":"b","kind":"secret","name":"TOKEN","value":secret}]})
     }
+    #[test]
+    fn history_tracks_only_continuous_disclosed_values() -> Result<()> {
+        let step = |mut view: Value, prior: Option<&Snapshot>, rights: &str| -> Result<_> {
+            let mut next = compare(&mut view, prior, &Policy::default(), "s", "i", 1)?;
+            record_history(&mut view, &mut next, prior, rights)?;
+            Ok((view["entries"].take(), next))
+        };
+        let rights = "config.read,delivery.read,history.read,secret.compare,secret.name";
+        let (first, a) = step(rows(30, "one"), None, rights)?;
+        assert_eq!(first[0]["history"], 1);
+        let mut reversed = rows(60, "one");
+        reversed["entries"].as_array_mut().unwrap().reverse();
+        let (second, b) = step(reversed, Some(&a), rights)?;
+        assert_eq!(second[0]["history"], 2);
+        assert_eq!(second[1]["history"], 3);
+        let (third, mut c) = step(rows(60, "two"), Some(&b), rights)?;
+        assert_eq!(third[0]["history"], 6);
+        assert_eq!(third[1]["history"], 5);
+        for _ in 0..35 {
+            c = step(rows(60, "two"), Some(&c), rights)?.1;
+        }
+        assert_eq!(c.history, vec![1 << 31, 1 << 31]);
+        c.pending.insert("new".into(), "held".into());
+        assert_eq!(step(rows(90, "two"), Some(&c), rights)?.0[0]["history"], 1);
+        let (names, _) = step(
+            rows(30, "one"),
+            None,
+            "config.read,delivery.read,history.read,secret.name",
+        )?;
+        assert!(names[1].get("history").is_none());
+        let (legacy, snapshot) = step(rows(30, "one"), None, "config.read")?;
+        assert!(legacy[0].get("history").is_none() && snapshot.history.is_empty());
+        Ok(())
+    }
+
     #[test]
     fn separate_updates_additions_and_overrides() -> Result<()> {
         let mut policy = Policy::default();

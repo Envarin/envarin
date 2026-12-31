@@ -934,11 +934,22 @@ Future<void> exerciseExchange(
       'secret.name',
       'secret.compare',
       'delivery.read',
+      if (side == b) 'history.read',
     }, side.$3);
   }
   final same = await compare();
   check(same['rows'].any((r) => r['name'] == 'TOKEN' && r['status'] == 'same'));
+  Future<Json> index(Json g, String env) async =>
+      await recipient.api.request(
+            'GET',
+            '/v1/sets/$set/shared-history/$env/${g["revision"]}/${g["id"]}',
+            relationship: recipient.relationship,
+          )
+          as Json;
   final old = await grant(b.$2);
+  await denied(index(await grant(a.$2), stage), 403);
+  await denied(index(old, stage), 403);
+  check((await index(old, prod))['revisions'].length == 1);
   check(
     (await recipient.activityFor(old, prod, recipient: b.$2))!.events.length ==
         1,
@@ -991,8 +1002,20 @@ Future<void> exerciseExchange(
   check(view['entries'].any((r) => r['changed_since_delivery'] == true));
   final visible = jsonEncode([view, names, same, changed]);
   check(!visible.contains(token) && !visible.contains('equality'));
+  await denied(index(old, prod), 403);
   final replaced = await grant(b.$2);
+  final masked = await recipient.valueHistory(
+    b.$2,
+    replaced,
+    view['entries'].singleWhere((r) => r['name'] == 'TOKEN'),
+  );
+  check(
+    masked.revisions.length == 2 &&
+        masked.revisions.first.event == ValueEvent.changed &&
+        masked.revisions.last.event == ValueEvent.baseline,
+  );
   await owner.share(b.$1, set, 4, {
+    'history.read',
     'delivery.read',
     'config.read',
     'secret.read',
@@ -1009,6 +1032,8 @@ Future<void> exerciseExchange(
       write: (s) async => saveNewFile(file.path, s),
     );
     check(await write());
+    await denied(index(replaced, prod), 403);
+    check((await index(await grant(b.$2), prod))['revisions'].length == 1);
     await denied(
       recipient.delivery(project, set, prod, 4, source: replaced['id']),
       403,
@@ -1203,6 +1228,42 @@ Future<void> exerciseExchange(
   await owner.revokeAccess(outgoing);
   await denied(supplier.sentProposals(writer), 403);
   check((await grant(b.$2))['revision'] == 6);
+  final activeGrant = await grant(b.$2);
+  final effective = await recipient.readShared(b.$2, activeGrant);
+  Future<ValueHistory> timeline(String name) => recipient.valueHistory(
+    b.$2,
+    activeGrant,
+    effective['entries'].singleWhere((r) => r['name'] == name),
+  );
+  final time = (await timeline('TIMEOUT')).revisions;
+  final credential = (await timeline('TOKEN')).revisions;
+  check(
+    time.length == 3 &&
+        time.first.event == ValueEvent.unchanged &&
+        time[1].event == ValueEvent.changed &&
+        time[1].revision == 5 &&
+        time[1].approvers.isEmpty &&
+        time[1].exported == null &&
+        time[2].event == ValueEvent.baseline &&
+        time[2].format == 'json' &&
+        time[2].exported != null,
+  );
+  check(
+    credential.first.event == ValueEvent.changed &&
+        credential.first.revision == 6 &&
+        credential.first.publisher == owner.membership!['name'] &&
+        credential.first.requiredApprovals == 1 &&
+        credential.first.approvers.single == reviewer['recipient_name'] &&
+        credential[1].event == ValueEvent.unchanged,
+  );
+  final indexData = await index(activeGrant, prod);
+  check(
+    !jsonEncode(indexData).contains(token) &&
+        !jsonEncode(indexData).contains('TIMEOUT') &&
+        !jsonEncode(indexData).contains('TOKEN'),
+  );
+  await owner.unshare(set, b.$1);
+  await denied(index(activeGrant, prod), 403);
 }
 
 Future<void> exerciseDistribution(
@@ -1247,7 +1308,7 @@ Future<void> exerciseDistribution(
     outgoing,
     set,
     (await current())['revision'],
-    {'config.read', 'delivery.read', 'secret.read', 'export'},
+    {'config.read', 'delivery.read', 'history.read', 'secret.read', 'export'},
     code,
     pinned: pinned,
   );
@@ -1264,6 +1325,12 @@ Future<void> exerciseDistribution(
   check((await read()).length == 2);
   await change('TOKEN', 'new-private-value', secret: true);
   check((await read()).length == 2 && (await grant())['pending'] == true);
+  Future<dynamic> rawIndex(Json grant) => recipient.api.request(
+    'GET',
+    '/v1/sets/$set/shared-history/$env/${grant["revision"]}/${grant["id"]}',
+    relationship: recipient.relationship,
+  );
+  await denied(rawIndex(await received()), 409);
   final held = (await grant())['id'];
   await denied(
     recipient.delivery(
@@ -1324,6 +1391,7 @@ Future<void> exerciseDistribution(
   await approve(pinned: true);
   final fixed = await received();
   await change('TIMEOUT', '180');
+  await denied(rawIndex(fixed), 409);
   await denied(
     recipient.delivery(
       project,

@@ -541,6 +541,143 @@ void main() {
     },
   );
 
+  const sharedRoute = {'project_id': 'project', 'environment_id': 'prod'};
+  const share = {
+    'set_id': 'api',
+    'revision': 40,
+    'id': 'grant',
+    'rights': 'config.read,delivery.read,history.read,secret.name',
+    'pending': false,
+    'historical': false,
+    'stale': false,
+  };
+  const marker = {'kind': 'config', 'history': 6};
+  Json historyData({int count = 3}) => {
+    'project': 'project',
+    'environment': 'prod',
+    'set': 'api',
+    'grant': 'grant',
+    'revision': 40,
+    'revisions': [
+      for (int i = 0; i < count; i++)
+        <String, dynamic>{
+          'revision': 40 - i,
+          'publisher': 'Pat',
+          'published': 1796000000 - i * 3600,
+          'approvers': i == 1 ? ['Rae'] : [],
+          if (i == 1) ...{
+            'required': 1,
+            'format': 'docker',
+            'exported': 1795996800,
+          },
+        },
+    ],
+  };
+  ValueHistory parseHistory(Json data, {Json entry = marker}) =>
+      ValueHistory.parse(data, sharedRoute, share, entry);
+
+  test(
+    'history needs an unbroken current grant and signed marker within the returned range',
+    () {
+      expect(validRights({'config.read', 'history.read'}), isFalse);
+      expect(
+        validRights({'config.read', 'delivery.read', 'history.read'}),
+        isTrue,
+      );
+      expect(canInspectHistory(share, {'kind': 'secret'}), isFalse);
+      expect(
+        canInspectHistory(
+          {...share, 'rights': '${share["rights"]},secret.compare'},
+          {'kind': 'secret'},
+        ),
+        isTrue,
+      );
+      for (final flag in ['pending', 'stale', 'historical']) {
+        expect(canInspectHistory({...share, flag: true}, marker), isFalse);
+      }
+      for (final field in [
+        'project',
+        'environment',
+        'set',
+        'grant',
+        'revision',
+      ]) {
+        expect(
+          () => parseHistory({...historyData(), field: 'other'}),
+          throwsFormatException,
+        );
+      }
+      for (final bad in [null, 0, -1, 0x100000000, 8]) {
+        expect(
+          () => parseHistory(historyData(), entry: {...marker, 'history': bad}),
+          throwsFormatException,
+        );
+      }
+      for (final corrupt in [
+        {'revision': 38},
+        {'approvers': []},
+        {'required': -1},
+        {'format': 'invalid'},
+        {'exported': null},
+      ]) {
+        final data = historyData();
+        (data['revisions'][1] as Json).addAll(corrupt);
+        expect(() => parseHistory(data), throwsFormatException);
+      }
+      final full = parseHistory(
+        historyData(count: 32),
+        entry: {...marker, 'history': 0xc0000001},
+      );
+      expect(full.revisions.length, 32);
+      expect(full.revisions.last.event, ValueEvent.baseline);
+      expect(full.revisions[30].event, ValueEvent.changed);
+      expect(full.revisions.first.event, ValueEvent.changed);
+      expect(full.revisions[1].event, ValueEvent.unchanged);
+      expect(
+        parseHistory(
+          historyData(),
+          entry: {...marker, 'history': 1},
+        ).revisions.single.event,
+        ValueEvent.baseline,
+      );
+    },
+  );
+  testWidgets(
+    'value history separates publication, approval and the matching file handoff',
+    (tester) async {
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: theme(),
+          home: Scaffold(
+            body: ValueHistoryDialog(
+              name: 'TIMEOUT',
+              scope: 'API / Production',
+              secret: false,
+              history: parseHistory(historyData()),
+            ),
+          ),
+        ),
+      );
+      expect(find.text('Last changed in revision 39'), findsOneWidget);
+      expect(find.text('Published by Pat'), findsWidgets);
+      expect(find.textContaining('Approved by Rae'), findsOneWidget);
+      expect(find.textContaining('Docker env file'), findsOneWidget);
+      expect(find.textContaining('Value unchanged'), findsNothing);
+      await tester.tap(find.text('Show unchanged (1)'));
+      await tester.pumpAndSettle();
+      expect(
+        find.textContaining('Revision 40  ·  Value unchanged'),
+        findsOneWidget,
+      );
+      expect(find.text('No export reported'), findsWidgets);
+      await tester.binding.setSurfaceSize(const Size(340, 540));
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+      await tester.pumpWidget(const SizedBox());
+      await tester.binding.setSurfaceSize(null);
+    },
+  );
+
   const subject = '00000000-0000-4000-8000-000000000007';
   String bytes(int n) => base64.encode(List.filled(n, 3));
   final signing = {'ed25519': bytes(32), 'ml_dsa_65': bytes(1952)};

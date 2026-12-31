@@ -16,6 +16,7 @@ import 'auth.dart';
 
 part 'access.dart';
 part 'investigation_workspace.dart';
+part 'value_history_workspace.dart';
 part 'recovery_workspace.dart';
 part 'continuous_workspace.dart';
 part 'proposal_workspace.dart';

@@ -502,6 +502,15 @@ extension _Sharing on _ConnectedState {
           title: const Text('Access details', style: small),
           expandedAlignment: Alignment.centerLeft,
           children: [
+            if (currentGrant(receivedGrant!))
+              Text(
+                (receivedGrant!['rights'] as String)
+                        .split(',')
+                        .contains('history.read')
+                    ? 'Use the history icon next to a key to see when its value changed. Name-only secrets have no history.'
+                    : 'Value history is not shared. The owner can enable it for this set and environment.',
+                style: small,
+              ),
             SelectableText(
               '${_target(selected)}\nSet  ·  ${receivedGrant!["set_id"]}\n${_rights(receivedGrant!["rights"])}',
               style: small,
@@ -1015,6 +1024,8 @@ class _GrantDialogState extends State<GrantDialog> {
                 value: rights.contains(permission.key),
                 onChanged:
                     permission.key == 'secret.compare' && binding != null ||
+                        permission.key == 'history.read' &&
+                            !rights.contains('delivery.read') ||
                         permission.key == 'delivery.read' &&
                             !rights.contains('config.read') ||
                         permission.key == 'export' &&
@@ -1035,6 +1046,8 @@ class _GrantDialogState extends State<GrantDialog> {
                           rights.remove(permission.key);
                           if (permission.key == 'config.read')
                             rights.remove('delivery.read');
+                          if (!rights.contains('delivery.read'))
+                            rights.remove('history.read');
                           if (permission.key == 'secret.name')
                             rights.remove('secret.compare');
                         }
@@ -1043,7 +1056,7 @@ class _GrantDialogState extends State<GrantDialog> {
                       }),
               ),
             const Text(
-              'Activity includes timestamps and revisions across this set and environment. Check results stay private. Comparison requires names and owner delivery on a new-format revision. Export requires both reads and a complete current share. Write permissions allow proposals for all local entries of that kind.',
+              'Activity covers this set and environment. History requires activity and shares publisher and approver names for up to 32 revisions from this grant. Secret history requires comparison or read access. Comparison requires names and owner delivery on a new-format revision. Export requires both reads and a complete current share. Write permissions allow proposals for all local entries of that kind.',
               style: small,
             ),
           ],

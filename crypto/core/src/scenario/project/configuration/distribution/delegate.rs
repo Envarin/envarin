@@ -164,7 +164,7 @@ pub(in super::super) fn dispatch(
     if permits("secret.read") || permits("config.read") || permits("secret.name") {
         view["title"] = data["title"].take();
     }
-    let next = compare(
+    let mut next = compare(
         &mut view,
         Some(&previous),
         &auth.policy,
@@ -172,6 +172,9 @@ pub(in super::super) fn dispatch(
         &m[3],
         previous.version,
     )?;
+    // An Agent can skip revisions while offline. Never date a change across a gap.
+    let adjacent = cursor.0.checked_add(1) == Some(revision(j)?);
+    record_history(&mut view, &mut next, adjacent.then_some(&previous), &m[5])?;
     let pending = !next.pending.is_empty();
     if pending {
         view["incomplete"] = json!(true);
@@ -339,6 +342,36 @@ mod tests {
         )?;
         assert_eq!(advanced["review"], true);
         assert!(run("5", "prod", request()).is_err());
+
+        let mut scope = mandate.context.clone();
+        scope[5] = "config.read,delivery.read,history.read,secret.read".into();
+        let mut history = compare(&mut initial.clone(), None, &policy, "set", "invite", 1)?;
+        record_history(&mut initial.clone(), &mut history, None, &scope[5])?;
+        let delegated = Packet::seal(
+            &owner,
+            &agent.1.public(),
+            "redistribution",
+            scope,
+            &json!({"recipient": contact(&reader), "snapshot":history, "policy":policy}),
+        )?;
+        for (version, expected) in [("2", 3), ("4", 1)] {
+            let delivery = Delivery {
+                mandate: delegated.clone(),
+                parent: "grant".into(),
+                progress: None,
+            };
+            let output = dispatch(
+                &agent,
+                &contact(&owner),
+                &job(version, "prod")?,
+                Some(delivery),
+                &mut BTreeMap::new(),
+            )?;
+            let packet = parse(output["delivery"]["view"].clone())?;
+            let view: Value = packet.open(&reader, "view")?;
+            assert_eq!(view["entries"][0]["history"], expected);
+            assert_eq!(view["entries"][1]["history"], 1);
+        }
         Ok(())
     }
 }

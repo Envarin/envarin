@@ -83,6 +83,14 @@ Search a key and choose **Compare environments**. The comparison carries over th
 
 Owners can explicitly share activity with **Read variables** and **See export, release and report activity** on each environment. Existing shares keep their permissions. This may reveal the latest activity before an invitation began. The permission excludes export authority, device identities and check results. Activity is server-reported metadata and can be incomplete. Upgrade the server and participating clients and Agents before using the new grant right.
 
+#### Trace a value change
+
+In **Investigate**, open a shared set, search for the key and select its **Value history** clock icon. The latest change shows publication time in UTC, publisher, any approving reviewers for that environment and the last reported export of that exact set revision and environment. For example, if the timeout changed in revision 6 and a credential changed in revision 7, an export of 7 alone leaves 6 without a reported export. **Show unchanged** includes those intervening revisions. A change of source with an identical effective value counts as unchanged. The starting point marks the first observation in the window. The actual value may be older.
+
+To enable this, the owner selects **Read variables**, **See export, release and report activity** and **See value change history and authorizer names** when sharing. This discloses current display names for publishers and approving reviewers on the set. Secret history requires comparison or secret read permission. Name-only secrets have no history icon. The dialog omits all old values. An approval belongs to the revision. The publisher and approving reviewers can differ from a supplier who proposed the change.
+
+The window starts with the new share. It covers up to 32 consecutive shared revisions for each currently visible entry, including the starting point. Manual reissue, a missing delivery, a review gap, a replacement device or a new entry identity starts a fresh window. Historical pins and incomplete grants cannot open history. Refresh to see later exports. The server provides timestamps, display names, recorded approvals and export receipts. Use the owner audit workflow for independent review of these operational records.
+
 ### Share an environment with a deployment partner
 
 Use separate browser profiles for the three disposable accounts to keep Keycloak sessions separate. Refresh **Recipient access** after the other person takes a step. Invitations are visible inside Envarin. No email is sent.

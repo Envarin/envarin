@@ -23,6 +23,7 @@ import 'export_native.dart'
 
 part 'sharing.dart';
 part 'investigation.dart';
+part 'value_history.dart';
 part 'recovery.dart';
 part 'continuous.dart';
 part 'proposals.dart';
@@ -336,6 +337,8 @@ class _ConnectedState extends State<ConnectedScreen>
           'The protected update exceeds the transfer limit. Keep the existing configuration and reduce the update size.',
         484 =>
           'This kit does not cover the current project. Check the owner device and recreate the kit after changes.',
+        490 =>
+          'This history could not be matched to the verified share. Refresh and check the current grant.',
         489 =>
           'Recovery could not be verified. Check the archive, distinct parts and passwords.',
         487 =>
@@ -1494,10 +1497,20 @@ class _ConnectedState extends State<ConnectedScreen>
       ],
     );
     final buttons = receivedGrant != null
-        ? currentGrant(receivedGrant!) &&
+        ? Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              if (canInspectHistory(receivedGrant!, row))
+                tool(
+                  LucideIcons.history,
+                  'Value history',
+                  () => run(() => inspectValue(row)),
+                  color: blue,
+                ),
+              if (currentGrant(receivedGrant!) &&
                   localEntryId(row['id']) &&
-                  writableKinds(receivedGrant!).contains(row['kind'])
-              ? tool(
+                  writableKinds(receivedGrant!).contains(row['kind']))
+                tool(
                   LucideIcons.pencil,
                   'Propose replacement',
                   () => run(
@@ -1508,8 +1521,9 @@ class _ConnectedState extends State<ConnectedScreen>
                       entry: row,
                     ),
                   ),
-                )
-              : const SizedBox.shrink()
+                ),
+            ],
+          )
         : Row(
             mainAxisSize: MainAxisSize.min,
             children: [
