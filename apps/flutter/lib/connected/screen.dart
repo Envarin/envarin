@@ -25,6 +25,7 @@ part 'sharing.dart';
 part 'investigation.dart';
 part 'supplier.dart';
 part 'dashboard.dart';
+part 'notifications.dart';
 part 'value_history.dart';
 part 'recovery.dart';
 part 'continuous.dart';
@@ -62,6 +63,7 @@ part 'change_dialogs.dart';
 
 enum PageId {
   identities('Relationships', LucideIcons.contact),
+  notifications('Notifications', LucideIcons.bell),
   dashboard('Owner dashboard', LucideIcons.layoutDashboard),
   investigate('Investigate', LucideIcons.search),
   supplier('Supplier', LucideIcons.truck),
@@ -121,6 +123,11 @@ class _ConnectedState extends State<ConnectedScreen>
       (workloadTab == 'trust' || workloadTab == 'monitor');
   Json? project, doc, view;
   Json? selectedInvite, receivedGrant;
+  NotificationInbox? inbox;
+  int inboxVersion = 0;
+  bool pollingInbox = false;
+  String inboxFilter = 'all';
+  int inboxLimit = 25;
   OwnerDashboard? dashboard;
   DeliveryActivity? activity;
   List<Handoff> handoffs = [];
@@ -153,6 +160,14 @@ class _ConnectedState extends State<ConnectedScreen>
 
   bool get agentPage => page == PageId.agents || page == PageId.rotations;
 
+  void updateInbox({String? filter, bool more = false}) => setState(() {
+    if (filter != null) {
+      inboxFilter = filter;
+      inboxLimit = 25;
+    }
+    if (more) inboxLimit += 25;
+  });
+
   void filterShared(String value) {
     hide();
     setState(() => query = value.trim().toLowerCase());
@@ -166,6 +181,14 @@ class _ConnectedState extends State<ConnectedScreen>
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     agentTimer = Timer.periodic(const Duration(seconds: 30), (_) {
+      if (mounted &&
+          session?.membership != null &&
+          !busy &&
+          !pollingInbox &&
+          WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed &&
+          ModalRoute.of(context)?.isCurrent == true) {
+        unawaited(pollInbox());
+      }
       if ((page == PageId.audit ||
               (page == PageId.investigate || page == PageId.supplier) &&
                   selectedInvite == null) &&
@@ -290,6 +313,7 @@ class _ConnectedState extends State<ConnectedScreen>
 
   void end({bool expired = false}) {
     generation++;
+    forgetInbox();
     expiry?.cancel();
     session?.close();
     session = null;
@@ -335,6 +359,7 @@ class _ConnectedState extends State<ConnectedScreen>
       if (readingShare && status != 485 && status != 486 && status != 487)
         clear();
       if (status == 403 && session != null) {
+        forgetInbox();
         ws.lock();
         project = null;
         clear();
@@ -400,6 +425,8 @@ class _ConnectedState extends State<ConnectedScreen>
           'Could not verify this review snapshot. Check the environment and refresh before signing.',
         473 =>
           'The decision receipt could not be matched. Check decision history before trying again.',
+        409 when page == PageId.notifications =>
+          'This task or delivery route changed. Refresh Notifications to see current options.',
         409 when page == PageId.dashboard =>
           'This dashboard item changed. Refresh to see the current project and permissions.',
         409 when page == PageId.audit =>
@@ -477,11 +504,16 @@ class _ConnectedState extends State<ConnectedScreen>
     page = next;
     switch (page) {
       case PageId.identities:
+        forgetInbox();
         ws.lock();
         project = null;
         rows = await ws.memberships();
         subject = (await ws.who())['subject'];
         invites = await ws.invitations();
+      case PageId.notifications:
+        inboxFilter = 'all';
+        inboxLimit = 25;
+        await fetchInbox();
       case PageId.dashboard:
         await refreshDashboard();
       case PageId.projects:
@@ -636,7 +668,9 @@ class _ConnectedState extends State<ConnectedScreen>
     }
   }
 
-  Future<void> refresh() => page == PageId.dashboard
+  Future<void> refresh() => page == PageId.notifications
+      ? fetchInbox()
+      : page == PageId.dashboard
       ? refreshDashboard()
       : page == PageId.supplier && selectedInvite != null
       ? refreshSupplier()
@@ -703,6 +737,7 @@ class _ConnectedState extends State<ConnectedScreen>
       rootPassword: data['root'],
     );
     await load(invite == null && !personal ? PageId.projects : PageId.sharing);
+    unawaited(pollInbox());
     notice = 'Device enrolled. Keep your encrypted file for future sign-ins.';
   }
 
@@ -713,6 +748,7 @@ class _ConnectedState extends State<ConnectedScreen>
     if (file == null) return;
     await ws.select(member, file, data['device'], rootPassword: data['root']);
     await startRelationship();
+    if (mounted && session?.membership != null) unawaited(pollInbox());
   }
 
   Future<void> create(String type) async {
@@ -929,6 +965,7 @@ class _ConnectedState extends State<ConnectedScreen>
                                 Text(ws.api.origin.host, style: small),
                                 const SizedBox(width: 18),
                               ],
+                              if (ws.membership != null) notificationBell(),
                               tool(
                                 LucideIcons.refreshCw,
                                 'Refresh',
@@ -1020,7 +1057,9 @@ class _ConnectedState extends State<ConnectedScreen>
                                 ],
                               ),
                               const SizedBox(height: 20),
-                              if (page == PageId.dashboard)
+                              if (page == PageId.notifications)
+                                ...notificationPage()
+                              else if (page == PageId.dashboard)
                                 ...ownerPage()
                               else if (page == PageId.supplier)
                                 ...supplierPage()

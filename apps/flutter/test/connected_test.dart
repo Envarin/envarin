@@ -218,6 +218,113 @@ void main() {
     },
   );
 
+  const noticeScope = 'b84d620d-7a8a-4138-a9af-40a4232a8cdf';
+  final reminder = {
+    'notice': 'a' * 64,
+    'kind': 'proposal',
+    'topic': 'proposals',
+    'ref': noticeScope,
+    'project_id': noticeScope,
+    'env': noticeScope,
+    'project': 'Shop',
+    'environment': 'Production',
+    'seen': false,
+    'recorded': 100,
+    'value': 'never-render',
+    'revision': 7,
+  };
+  final notices = {
+    'membership': noticeScope,
+    'device': noticeScope,
+    'settings': {
+      'topics': ['proposals'],
+      'days': 7,
+      'email': noticeScope,
+    },
+    'routes': {'email': 'c84d620d-7a8a-4138-a9af-40a4232a8cdf'},
+    'items': [reminder],
+  };
+  test(
+    'notification state is scoped, snoozes expire, and replacement routes need fresh consent',
+    () {
+      final box = NotificationInbox.parse(notices, noticeScope, noticeScope);
+      final now = DateTime.fromMillisecondsSinceEpoch(100000);
+      expect(box.unread(now), 1);
+      expect(box.enabled, isEmpty);
+      expect(
+        () => NotificationInbox.parse(notices, noticeScope, 'other'),
+        throwsA(isA<Failure>()),
+      );
+      expect(
+        () => NotificationInbox.parse(
+          {
+            ...notices,
+            'items': [reminder, reminder],
+          },
+          noticeScope,
+          noticeScope,
+        ),
+        throwsFormatException,
+      );
+      final snoozed = InboxNotice({...reminder, 'wake': 101});
+      expect(snoozed.unread(now), isFalse);
+      expect(snoozed.unread(now.add(const Duration(seconds: 1))), isTrue);
+      expect(InboxNotice({...reminder, 'seen': true}).unread(now), isFalse);
+    },
+  );
+  testWidgets(
+    'notification actions avoid content and allow snoozing without review',
+    (tester) async {
+      String? action;
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: theme(),
+          home: Scaffold(
+            body: SizedBox(
+              width: 330,
+              child: NotificationCard(
+                InboxNotice(reminder),
+                DateTime.now(),
+                open: () => action = 'open',
+                change: (v) => action = v,
+              ),
+            ),
+          ),
+        ),
+      );
+      expect(find.textContaining('Shop'), findsOneWidget);
+      expect(find.textContaining('never-render'), findsNothing);
+      await tester.tap(find.text('Snooze'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Remind me in 1 hour'));
+      await tester.pumpAndSettle();
+      expect(action, 'hour');
+      await tester.tap(find.text('Mark read'));
+      expect(action, 'read');
+    },
+  );
+  testWidgets('notification settings only enable provisioned channels', (
+    tester,
+  ) async {
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: theme(),
+        home: Scaffold(
+          body: NotificationSettings(
+            NotificationInbox.parse(notices, noticeScope, noticeScope),
+          ),
+        ),
+      ),
+    );
+    final toggles = tester
+        .widgetList<SwitchListTile>(find.byType(SwitchListTile))
+        .toList();
+    expect(toggles.first.value, isFalse);
+    expect(toggles.first.onChanged, isNotNull);
+    expect(toggles.last.onChanged, isNull);
+    expect(find.text('Save preferences'), findsOneWidget);
+  });
+
   test('write scopes and local IDs are independent of read access', () {
     expect(writableKinds({'rights': 'config.read,secret.write'}), ['secret']);
     expect(writableKinds({'rights': 'config.write,secret.write'}), [

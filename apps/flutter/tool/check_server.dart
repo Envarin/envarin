@@ -1073,7 +1073,17 @@ Future<void> exerciseExchange(
       ),
       403,
     );
+    check(
+      (await recipient.notifications()).items.any(
+        (i) => i.kind == 'confirm' && i.ref == receipt.receipt,
+      ),
+    );
     await recipient.confirmDeployment(b.$2, deployGrant, receipt);
+    check(
+      (await owner.notifications()).items.any(
+        (i) => i.kind == 'confirmed' && i.ref == receipt.receipt,
+      ),
+    );
     await denied(recipient.confirmDeployment(b.$2, deployGrant, receipt), 409);
     check(
       (await recipient.handoffs(b.$2, deployGrant)).single.confirmed != null,
@@ -1173,6 +1183,66 @@ Future<void> exerciseExchange(
         preview.ready,
   );
   check(await status(timeout) == 'pending');
+  final inbox = await owner.notifications();
+  final request = inbox.items.singleWhere(
+    (i) => i.ref == timeout && i.kind == 'proposal',
+  );
+  check(
+    request.unread(DateTime.now()) && inbox.enabled.isEmpty && inbox.days == 7,
+  );
+  final partnerInbox = await supplier.notifications();
+  check(
+    partnerInbox.items.any((i) => i.kind == 'rejected' && i.ref == rejected),
+  );
+  check(
+    !partnerInbox.items.any(
+      (i) => i.ref == timeout || i.kind == 'published' && i.set == set,
+    ),
+  );
+  await denied(
+    supplier.api.request(
+      'POST',
+      '/v1/notifications/${request.key}/read',
+      relationship: supplier.relationship,
+    ),
+    409,
+  );
+  await owner.acknowledge(inbox, request, 'read');
+  check(
+    (await owner.notifications()).items
+        .singleWhere((i) => i.ref == timeout)
+        .seen,
+  );
+  await owner.acknowledge(inbox, request, 'hour');
+  check(
+    (await owner.notifications()).items
+        .singleWhere((i) => i.ref == timeout)
+        .snoozed(DateTime.now()),
+  );
+  await owner.acknowledge(inbox, request, 'unread');
+  await owner.notificationPreferences(inbox, {'access'}, 1, {});
+  final muted = await owner.notifications();
+  check(muted.days == 1 && !muted.items.any((i) => i.ref == timeout));
+  await owner.notificationPreferences(muted, inbox.topics, 7, {});
+  await denied(
+    owner.api.request(
+      'PUT',
+      '/v1/notifications/preferences',
+      relationship: owner.relationship,
+      data: {
+        'days': 7,
+        'topics': ['access'],
+        'email': null,
+        'webhook': project,
+      },
+    ),
+    409,
+  );
+  check(
+    (await owner.notifications()).items
+        .singleWhere((i) => i.ref == timeout)
+        .unread(DateTime.now()),
+  );
   await denied(
     supplier.api.request(
       'GET',
@@ -1213,6 +1283,17 @@ Future<void> exerciseExchange(
   await denied(recipient.sentProposals(writer), 403);
   final applied = await owner.approveProposal(preview, '');
   check((await progress(timeout))['published_revision'] == 5);
+  await denied(owner.acknowledge(inbox, request, 'read'), 409);
+  check(
+    (await owner.notifications()).items.any(
+      (i) => i.kind == 'outdated' && i.set == set,
+    ),
+  );
+  check(
+    (await supplier.notifications()).items.any(
+      (i) => i.kind == 'applied' && i.ref == timeout,
+    ),
+  );
   final after = await todo();
   check(
     after.any(
@@ -1324,7 +1405,27 @@ Future<void> exerciseExchange(
     (await progress(pid))['approved'] == 0 &&
         (await progress(pid))['required'] == 1,
   );
+  check(
+    (await recipient.notifications()).items.any(
+      (i) => i.kind == 'review' && i.ref == queued['change'],
+    ),
+  );
+  check(
+    (await owner.notifications()).items.any(
+      (i) => i.kind == 'waiting' && i.ref == queued['change'],
+    ),
+  );
   await recipient.decideChange(assigned, 'approve', reviewer: reviewer);
+  check(
+    !(await recipient.notifications()).items.any(
+      (i) => i.kind == 'review' && i.ref == queued['change'],
+    ),
+  );
+  check(
+    (await owner.notifications()).items.any(
+      (i) => i.kind == 'publish' && i.ref == queued['change'],
+    ),
+  );
   final voted = await progress(pid);
   check(
     (await todo()).any(
@@ -1362,6 +1463,11 @@ Future<void> exerciseExchange(
   await denied(supplier.readShared(writer, await writable()), 403);
   await owner.revokeAccess(outgoing);
   await denied(supplier.sentProposals(writer), 403);
+  check(
+    !(await supplier.notifications()).items.any(
+      (i) => i.invite == writer['id'],
+    ),
+  );
   check((await grant(b.$2))['revision'] == 6);
   final activeGrant = await grant(b.$2);
   final effective = await recipient.readShared(b.$2, activeGrant);

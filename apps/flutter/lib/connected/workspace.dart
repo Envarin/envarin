@@ -33,6 +33,7 @@ part 'reference_workspace.dart';
 part 'schema_workspace.dart';
 part 'deployment_workspace.dart';
 part 'dashboard_workspace.dart';
+part 'notification_workspace.dart';
 part 'workload_workspace.dart';
 part 'device_plan.dart';
 part 'trust_workspace.dart';
