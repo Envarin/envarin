@@ -39,7 +39,8 @@ read-set SET INVITE CODE [--reveal]
 propose SET INVITE CODE config|secret ENTRY
 pending SET | inspect SET PROPOSAL CODE [--reveal]
 apply SET REV PROPOSAL CODE | reject SET PROPOSAL
-RIGHTS is a comma-separated selection of config.read,config.write,export,secret.compare,secret.name,secret.read,secret.write.
+RIGHTS is a comma-separated selection of config.read,config.write,delivery.read,export,secret.compare,secret.name,secret.read,secret.write.
+Use delivery.read with config.read for delivery activity metadata.
 Use secret.compare with secret.name and owner delivery. It is separate from secret.read.
 export SET REV ENV FORMAT FILE | verify-file SET REV ENV FORMAT FILE | exports SET
 export-grant SET REV INVITE CODE FORMAT FILE | verify-grant SET REV INVITE CODE FORMAT FILE

@@ -551,6 +551,7 @@ fn rights_valid(rights: &str) -> bool {
                 item,
                 "config.read"
                     | "config.write"
+                    | "delivery.read"
                     | "export"
                     | "secret.compare"
                     | "secret.name"
@@ -563,7 +564,8 @@ fn rights_valid(rights: &str) -> bool {
         previous = item;
     }
     let has = |right| rights.split(',').any(|p| p == right);
-    (!has("secret.compare") || (has("secret.name") && !has("secret.read")))
+    (!has("delivery.read") || has("config.read"))
+        && (!has("secret.compare") || (has("secret.name") && !has("secret.read")))
         && (!has("export") || (has("config.read") && has("secret.read")))
 }
 
@@ -1049,6 +1051,8 @@ mod tests {
             assert!(doc.entries["a"].environments.is_empty());
             assert_eq!(doc.entries.len(), 2);
         }
+        assert!(!rights_valid("delivery.read"));
+        assert!(rights_valid("config.read,delivery.read"));
         assert!(!rights_valid("secret.compare"));
         assert!(!rights_valid("secret.compare,secret.name,secret.read"));
         assert!(rights_valid("secret.compare,secret.name"));

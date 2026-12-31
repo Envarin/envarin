@@ -158,8 +158,15 @@ extension _Exchange on _ConnectedState {
       write: writer,
       recipient: row,
     );
+    if (!mounted || session == null || (receivedGrant ?? doc) != active) return;
+    activity = null;
+    // Keep the handoff outcome even if the subsequent metadata refresh fails.
     notice =
         '${outputFile.handoff}. ${reported ? "Export reported." : "Receipt failed. Check the local destination before retrying."} Runtime unknown.';
+    if (!reported) return;
+    final recent = await ws.activityFor(active, environment, recipient: row);
+    if (!mounted || session == null || (receivedGrant ?? doc) != active) return;
+    activity = recent;
   }
 
   Future<void> compareEnvironments() async {
@@ -191,17 +198,9 @@ extension _Exchange on _ConnectedState {
     );
     if (choice == null || !mounted || session == null) return;
     final other = choice.$1;
-    String? code = ws.verifiedCode(other);
-    if (code == null) {
-      final record = await ws.evidence(other);
-      if (!mounted || session == null) return;
-      code = await showDialog<String>(
-        context: context,
-        builder: (_) => _Decision(other, record, 'open', null),
-      );
-      if (code == null) return;
-    }
-    if (!mounted || session == null || receivedGrant != grant) return;
+    final code = await verifyForRead(other);
+    if (code == null || !mounted || session == null || receivedGrant != grant)
+      return;
     final result = await ws.compareShared(
       current,
       grant,
@@ -210,6 +209,13 @@ extension _Exchange on _ConnectedState {
       expectedCode: code,
     );
     if (!mounted || session == null || receivedGrant != grant) return;
+    final recent = await Future.wait([
+      ws.activityFor(grant, current['environment_id'], recipient: current),
+      ws.activityFor(choice.$2, other['environment_id'], recipient: other),
+    ]);
+    if (!mounted || session == null || receivedGrant != grant) return;
+    if (endedAccess(current) || endedAccess(other)) throw const Failure(409);
+    activity = recent.first;
     await showDialog<void>(
       context: context,
       builder: (_) => SharedComparison(
@@ -217,44 +223,79 @@ extension _Exchange on _ConnectedState {
         other,
         grant['revision'],
         (result['rows'] as List).cast<Json>(),
+        title: view!['title'],
+        initialQuery: search.text,
+        leftActivity: recent.first,
+        rightActivity: recent.last,
+        leftRestricted: !sharesActivity(grant),
+        rightRestricted: !sharesActivity(choice.$2),
       ),
     );
   }
 
-  List<Widget> sharedTools(Json grant) => [
-    const SizedBox(height: 12),
-    Wrap(
+  List<Widget> sharedTools(Json grant) {
+    final field = TextField(
+      autocorrect: false,
+      enableSuggestions: false,
+      controller: search,
+      onChanged: filterShared,
+      decoration: InputDecoration(
+        prefixIcon: const Icon(LucideIcons.search, size: 16),
+        hintText: 'Search shared keys',
+        suffixIcon: query.isEmpty
+            ? null
+            : IconButton(
+                tooltip: 'Clear search',
+                onPressed: () {
+                  search.clear();
+                  filterShared('');
+                },
+                icon: const Icon(LucideIcons.x, size: 16),
+              ),
+      ),
+    );
+    final buttons = Wrap(
       spacing: 10,
       runSpacing: 8,
       children: [
-        if (currentGrant(grant))
-          action(
-            LucideIcons.columns2,
-            'Compare environments',
-            () => run(compareEnvironments),
-          ),
+        action(
+          LucideIcons.columns2,
+          'Compare environments',
+          () => run(compareEnvironments),
+          primary: true,
+        ),
         if (exportableGrant(grant))
           action(LucideIcons.download, 'Export file', () => run(exportFile)),
       ],
-    ),
-    const SizedBox(height: 8),
-    Text(
-      !currentGrant(grant)
-          ? 'Historical or awaiting review. Comparison and export unavailable.'
-          : exportableGrant(grant)
-          ? 'Runtime unknown. Export reports file handoff only.'
-          : 'Export requires both read permissions and export on this share.',
-      style: small,
-    ),
-    TextField(
-      controller: search,
-      onChanged: filterShared,
-      decoration: const InputDecoration(
-        prefixIcon: Icon(LucideIcons.search, size: 16),
-        hintText: 'Search shared keys',
+    );
+    if (!currentGrant(grant))
+      return [
+        const Text(
+          'Historical or awaiting review. Comparison and export unavailable.',
+          style: small,
+        ),
+        const SizedBox(height: 12),
+        field,
+      ];
+    return [
+      deliveryPanel(),
+      const SizedBox(height: 16),
+      LayoutBuilder(
+        builder: (_, box) => box.maxWidth < 640
+            ? Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [field, const SizedBox(height: 10), buttons],
+              )
+            : Row(
+                children: [
+                  Expanded(child: field),
+                  const SizedBox(width: 12),
+                  buttons,
+                ],
+              ),
       ),
-    ),
-  ];
+    ];
+  }
 }
 
 class ImportDialog extends StatefulWidget {
@@ -351,11 +392,21 @@ class SharedComparison extends StatefulWidget {
   final Json left, right;
   final int revision;
   final List<Json> rows;
+  final String? title;
+  final String initialQuery;
+  final DeliveryActivity? leftActivity, rightActivity;
+  final bool leftRestricted, rightRestricted;
   const SharedComparison(
     this.left,
     this.right,
     this.revision,
     this.rows, {
+    this.title,
+    this.initialQuery = '',
+    this.leftActivity,
+    this.rightActivity,
+    this.leftRestricted = true,
+    this.rightRestricted = true,
     super.key,
   });
   @override
@@ -363,7 +414,8 @@ class SharedComparison extends StatefulWidget {
 }
 
 class _SharedComparisonState extends State<SharedComparison> {
-  String query = '';
+  late String query = widget.initialQuery.trim().toLowerCase();
+  late final input = TextEditingController(text: widget.initialQuery);
   late final Timer timer;
   @override
   void initState() {
@@ -376,19 +428,125 @@ class _SharedComparisonState extends State<SharedComparison> {
 
   @override
   void dispose() {
+    input.dispose();
     timer.cancel();
     super.dispose();
   }
 
-  String cell(Json r, bool left) {
+  String filter = 'All';
+
+  static const statuses = {
+    'changed': 'Value changed',
+    'type': 'Different type',
+    'source': 'Source changed',
+    'unknown': 'Unknown',
+    'same': 'Same value',
+  };
+
+  String group(Json row) => switch (row['status']) {
+    'changed' || 'source' || 'type' => 'Differences',
+    'same' => 'Same',
+    _ => 'Unknown',
+  };
+
+  Widget side(Json env, DeliveryActivity? activity, bool restricted) {
+    final exported = activity?.events['export'];
+    final report = activity?.events['environment'];
+    final older = exported != null && exported.revision < widget.revision;
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+      decoration: BoxDecoration(
+        color: sky,
+        borderRadius: BorderRadius.circular(9),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Text(env['environment'], style: label.copyWith(color: blue)),
+          const SizedBox(height: 4),
+          Text(
+            exported == null
+                ? 'Exported  ·  ${restricted && activity == null
+                      ? "Not shared"
+                      : activity == null
+                      ? "Unavailable"
+                      : "None reported"}'
+                : 'Exported  ·  r${exported.revision}${older ? " (earlier)" : ""}  ·  ${_stamp(exported)}',
+            style: small.copyWith(color: older ? const Color(0xff95510a) : ink),
+          ),
+          Text(
+            report == null
+                ? 'Deployed  ·  Unknown'
+                : 'Deployed  ·  Unknown  ·  r${report.revision} check unverified',
+            style: small.copyWith(color: ink),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget cell(Json r, bool left, bool compact) {
     final meta = r[left ? 'before' : 'after'];
-    if (meta == null) return 'Unknown';
+    final env = (left ? widget.left : widget.right)['environment'];
     final value = r[left ? 'left' : 'right'];
-    return '${meta["origin"]}  ·  ${meta["kind"] == "secret"
-        ? "Secret"
-        : value == ""
-        ? "Empty"
-        : value}';
+    final masked = meta?['kind'] != 'config' || r['status'] == 'type';
+    final display = meta == null
+        ? 'Unknown'
+        : masked
+        ? (meta['kind'] == 'secret' ? 'Secret hidden' : 'Value hidden')
+        : value == ''
+        ? 'Empty'
+        : value ?? 'Unknown';
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(
+          compact ? '$env  ·  $display' : display,
+          style: masked ? label.copyWith(color: muted) : mono,
+        ),
+        if (meta != null) Text(meta['origin'] ?? '', style: small),
+      ],
+    );
+  }
+
+  Widget difference(Json row, bool compact) {
+    final color = group(row) == 'Differences' ? blue : muted;
+    final key = Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(row['name'], style: mono.copyWith(fontWeight: FontWeight.w600)),
+        Text(
+          statuses[row['status']] ?? 'Unknown',
+          style: small.copyWith(color: color, fontWeight: FontWeight.w600),
+        ),
+      ],
+    );
+    return Container(
+      decoration: const BoxDecoration(
+        border: Border(bottom: BorderSide(color: line)),
+      ),
+      padding: const EdgeInsets.symmetric(vertical: 11),
+      child: compact
+          ? Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                key,
+                const SizedBox(height: 6),
+                cell(row, true, true),
+                cell(row, false, true),
+              ],
+            )
+          : Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Expanded(child: key),
+                const SizedBox(width: 12),
+                Expanded(child: cell(row, true, false)),
+                const SizedBox(width: 12),
+                Expanded(child: cell(row, false, false)),
+              ],
+            ),
+    );
   }
 
   @override
@@ -396,67 +554,189 @@ class _SharedComparisonState extends State<SharedComparison> {
     final rows = widget.rows
         .where((r) => r['name'].toString().toLowerCase().contains(query))
         .toList();
-    const statuses = {
-      'changed': 'Value changed',
-      'same': 'Same value',
-      'source': 'Same value, different source',
-      'type': 'Different type',
-      'unknown': 'Unknown',
+    final counts = {
+      'All': rows.length,
+      'Differences': 0,
+      'Unknown': 0,
+      'Same': 0,
     };
-    return AlertDialog(
-      title: Text(
-        '${widget.left["environment"]}  /  ${widget.right["environment"]}',
-      ),
-      content: SizedBox(
-        width: 700,
-        height: 440,
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text(
-              'Revision ${widget.revision}  ·  Runtime unknown',
-              style: label,
-            ),
-            const Text(
-              'Unknown means one side may be missing, hidden or lack comparison access. Secret values stay hidden.',
-              style: small,
-            ),
-            TextField(
-              decoration: const InputDecoration(
-                hintText: 'Search compared keys',
-              ),
-              onChanged: (v) => setState(() => query = v.trim().toLowerCase()),
-            ),
-            Expanded(
-              child: rows.isEmpty
-                  ? const Center(child: Text('No visible matches'))
-                  : ListView.builder(
-                      itemCount: rows.length,
-                      itemBuilder: (_, i) {
-                        final r = rows[i];
-                        return ListTile(
-                          contentPadding: EdgeInsets.zero,
-                          title: Text(r['name'], style: mono),
-                          subtitle: Text(
-                            '${widget.left["environment"]}  ·  ${cell(r, true)}\n${widget.right["environment"]}  ·  ${cell(r, false)}',
-                          ),
-                          trailing: Text(
-                            statuses[r['status']] ?? 'Unknown',
+    for (final r in rows) {
+      counts[group(r)] = counts[group(r)]! + 1;
+    }
+    final visible = [
+      for (final category in counts.keys.skip(1))
+        if (filter == 'All' || filter == category)
+          ...rows.where((r) => group(r) == category),
+    ];
+    final left = side(widget.left, widget.leftActivity, widget.leftRestricted),
+        right = side(
+          widget.right,
+          widget.rightActivity,
+          widget.rightRestricted,
+        );
+    return Dialog(
+      insetPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 18),
+      clipBehavior: Clip.antiAlias,
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+      child: SizedBox(
+        width: 850,
+        height: 650,
+        child: LayoutBuilder(
+          builder: (_, box) {
+            final compact = box.maxWidth < 610;
+            return Column(
+              children: [
+                Container(
+                  color: navy,
+                  padding: const EdgeInsets.fromLTRB(20, 14, 12, 14),
+                  child: Row(
+                    children: [
+                      const Icon(LucideIcons.columns2, color: steel, size: 20),
+                      const SizedBox(width: 12),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              [
+                                widget.left['project'],
+                                widget.title ?? 'Compare environments',
+                              ].whereType<String>().join('  /  '),
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(
+                                color: Colors.white,
+                                fontSize: 18,
+                                fontWeight: FontWeight.w700,
+                              ),
+                            ),
+                            Text(
+                              'Approved  ·  Revision ${widget.revision}',
+                              style: small.copyWith(color: steel),
+                            ),
+                          ],
+                        ),
+                      ),
+                      IconButton(
+                        tooltip: 'Close',
+                        onPressed: () => Navigator.pop(context),
+                        icon: const Icon(LucideIcons.x, color: Colors.white),
+                      ),
+                    ],
+                  ),
+                ),
+                Expanded(
+                  child: ListView(
+                    padding: const EdgeInsets.all(18),
+                    children: [
+                      if (compact) ...[
+                        left,
+                        const SizedBox(height: 8),
+                        right,
+                      ] else
+                        Row(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Expanded(child: left),
+                            const SizedBox(width: 12),
+                            Expanded(child: right),
+                          ],
+                        ),
+                      const SizedBox(height: 10),
+                      const Text(
+                        'Comparing approved values only. Exports do not confirm what is running. Secret values stay hidden.',
+                        style: small,
+                      ),
+                      const SizedBox(height: 12),
+                      TextField(
+                        controller: input,
+                        autocorrect: false,
+                        enableSuggestions: false,
+                        decoration: InputDecoration(
+                          prefixIcon: const Icon(LucideIcons.search, size: 16),
+                          suffixIcon: query.isEmpty
+                              ? null
+                              : IconButton(
+                                  tooltip: 'Clear search',
+                                  icon: const Icon(LucideIcons.x, size: 16),
+                                  onPressed: () {
+                                    input.clear();
+                                    setState(() => query = '');
+                                  },
+                                ),
+                          hintText: 'Search compared keys',
+                        ),
+                        onChanged: (v) =>
+                            setState(() => query = v.trim().toLowerCase()),
+                      ),
+                      const SizedBox(height: 8),
+                      Wrap(
+                        spacing: 8,
+                        runSpacing: 4,
+                        children: [
+                          for (final entry in counts.entries)
+                            ChoiceChip(
+                              label: Text(
+                                '${entry.key}  ${entry.value}',
+                                style: label.copyWith(
+                                  color: filter == entry.key
+                                      ? Colors.white
+                                      : ink,
+                                ),
+                              ),
+                              selected: filter == entry.key,
+                              selectedColor: blue,
+                              showCheckmark: false,
+                              onSelected: (_) =>
+                                  setState(() => filter = entry.key),
+                            ),
+                        ],
+                      ),
+                      const SizedBox(height: 12),
+                      if (!compact)
+                        Row(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            const Expanded(child: Text('Key', style: label)),
+                            const SizedBox(width: 12),
+                            Expanded(
+                              child: Text(
+                                widget.left['environment'],
+                                style: label,
+                              ),
+                            ),
+                            const SizedBox(width: 12),
+                            Expanded(
+                              child: Text(
+                                widget.right['environment'],
+                                style: label,
+                              ),
+                            ),
+                          ],
+                        ),
+                      const Divider(height: 14),
+                      if (visible.isEmpty)
+                        const Padding(
+                          padding: EdgeInsets.all(16),
+                          child: Text('No visible matches'),
+                        ),
+                      for (final r in visible) difference(r, compact),
+                      if (counts['Unknown']! > 0)
+                        const Padding(
+                          padding: EdgeInsets.only(top: 10),
+                          child: Text(
+                            'Unknown means one side may be missing, hidden or lack comparison access.',
                             style: small,
                           ),
-                        );
-                      },
-                    ),
-            ),
-          ],
+                        ),
+                    ],
+                  ),
+                ),
+              ],
+            );
+          },
         ),
       ),
-      actions: [
-        TextButton(
-          onPressed: () => Navigator.pop(context),
-          child: const Text('Close'),
-        ),
-      ],
     );
   }
 }

@@ -1,3 +1,4 @@
+import 'dart:async' show TimeoutException;
 import 'dart:math';
 import 'package:envarin_formats/envarin_formats.dart';
 import 'dart:convert';
@@ -14,6 +15,7 @@ import 'package:envarin_crypto/lease_profile.dart';
 import 'auth.dart';
 
 part 'access.dart';
+part 'investigation_workspace.dart';
 part 'recovery_workspace.dart';
 part 'continuous_workspace.dart';
 part 'proposal_workspace.dart';

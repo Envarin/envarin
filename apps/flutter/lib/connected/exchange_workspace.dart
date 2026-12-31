@@ -42,10 +42,7 @@ extension Exchange on ConnectedWorkspace {
   Future<List<(Json, Json)>> comparisonTargets(Json row, Json grant) async {
     final matches = <(Json, Json)>[];
     for (final other in await accessList()) {
-      if (other['outgoing'] != false ||
-          other['usable'] != true ||
-          other['state'] != 'active' ||
-          endedAccess(other) ||
+      if (!activeIncoming(other) ||
           other['project_id'] != row['project_id'] ||
           other['environment_id'] == row['environment_id'])
         continue;
@@ -53,9 +50,7 @@ extension Exchange on ConnectedWorkspace {
         if (g['set_id'] == grant['set_id'] &&
             g['revision'] == grant['revision'] &&
             currentGrant(g) &&
-            (g['rights'] as String)
-                .split(',')
-                .any((r) => r.endsWith('.read') || r == 'secret.name')) {
+            readableShare(g)) {
           matches.add((other, g));
         }
       }

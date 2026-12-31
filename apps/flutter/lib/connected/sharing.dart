@@ -364,20 +364,33 @@ extension _Sharing on _ConnectedState {
     notice = 'Set access revoked.';
   }
 
-  Future<void> openShared(Json row, Json grant) async {
+  Future<String?> verifyForRead(Json row) async {
     String? code = ws.verifiedCode(row);
     if (code == null) {
       final record = await ws.evidence(row);
-      if (!mounted || session == null) return;
+      if (!mounted || session == null) return null;
       code = await showDialog<String>(
         context: context,
         builder: (_) => _Decision(row, record, 'open', null),
       );
-      if (code == null) return;
     }
+    return code;
+  }
+
+  Future<void> openShared(Json row, Json grant) async {
+    final code = await verifyForRead(row);
+    if (code == null || !mounted || session == null) return;
     final result = await ws.readShared(row, grant, expectedCode: code);
     if (!mounted || session == null) return;
+    final recent = await ws.activityFor(
+      grant,
+      row['environment_id'],
+      recipient: row,
+    );
+    if (!mounted || session == null) return;
+    if (endedAccess(row)) throw const Failure(409);
     clear();
+    activity = recent;
     trackShare(row);
     receivedGrant = grant;
     view = result;
@@ -416,34 +429,48 @@ extension _Sharing on _ConnectedState {
       ];
     final outgoing = selected['outgoing'] as bool;
     return [
-      Align(
-        alignment: Alignment.centerLeft,
-        child: action(
-          LucideIcons.arrowLeft,
-          receivedGrant == null ? 'All invitations' : 'Shared sets',
-          () => run(
-            () =>
-                receivedGrant == null ? load(PageId.sharing) : manage(selected),
+      if (page != PageId.investigate) ...[
+        Align(
+          alignment: Alignment.centerLeft,
+          child: action(
+            LucideIcons.arrowLeft,
+            receivedGrant == null ? 'All invitations' : 'Shared sets',
+            () => run(
+              () => receivedGrant == null
+                  ? load(PageId.sharing)
+                  : manage(selected),
+            ),
           ),
         ),
-      ),
-      const SizedBox(height: 16),
+        const SizedBox(height: 16),
+      ],
       Heading(
-        _route(selected),
+        [
+          _route(selected),
+          if (view?['title'] != null) view!['title'],
+        ].join('  /  '),
         receivedGrant != null
-            ? 'Received revision ${receivedGrant!["revision"]}  ·  ${writableKinds(receivedGrant!).isEmpty ? 'Read only' : 'Replacements require owner review'}'
+            ? [
+                if (!currentGrant(receivedGrant!))
+                  'Received revision ${receivedGrant!["revision"]}',
+                _organization(selected),
+                writableKinds(receivedGrant!).isEmpty
+                    ? 'Read only'
+                    : 'Replacements require owner review',
+                _terms(selected),
+              ].where((s) => s.isNotEmpty).join('  ·  ')
             : outgoing
             ? 'Manage encrypted shares'
             : 'Shared with this device',
       ),
       const SizedBox(height: 14),
-      SelectableText(_target(selected), style: small),
-      Text(_terms(selected), style: small),
-      const SizedBox(height: 16),
+      if (receivedGrant == null) ...[
+        SelectableText(_target(selected), style: small),
+        Text(_terms(selected), style: small),
+        const SizedBox(height: 16),
+      ],
       if (receivedGrant != null) ...[
-        if (view?['title'] != null) Text(view!['title'], style: label),
         ...sharedTools(receivedGrant!),
-        SelectableText('Set  ·  ${receivedGrant!["set_id"]}', style: small),
         const SizedBox(height: 12),
         panel(
           Column(
@@ -468,6 +495,18 @@ extension _Sharing on _ConnectedState {
                 ],
             ],
           ),
+        ),
+        ExpansionTile(
+          trailing: const Icon(LucideIcons.chevronDown, size: 16),
+          tilePadding: EdgeInsets.zero,
+          title: const Text('Access details', style: small),
+          expandedAlignment: Alignment.centerLeft,
+          children: [
+            SelectableText(
+              '${_target(selected)}\nSet  ·  ${receivedGrant!["set_id"]}\n${_rights(receivedGrant!["rights"])}',
+              style: small,
+            ),
+          ],
         ),
       ] else ...[
         if (availableShares.isEmpty)
@@ -495,11 +534,7 @@ extension _Sharing on _ConnectedState {
         .firstOrNull;
     final pinned = grant?['mode'] == 'pinned';
     final stale = grant?['stale'] == true && !pinned;
-    final readable =
-        grant != null &&
-        (grant['rights'] as String)
-            .split(',')
-            .any((r) => r.endsWith('.read') || r == 'secret.name');
+    final readable = grant != null && readableShare(grant);
     return panel(
       Padding(
         padding: const EdgeInsets.all(18),
@@ -980,6 +1015,8 @@ class _GrantDialogState extends State<GrantDialog> {
                 value: rights.contains(permission.key),
                 onChanged:
                     permission.key == 'secret.compare' && binding != null ||
+                        permission.key == 'delivery.read' &&
+                            !rights.contains('config.read') ||
                         permission.key == 'export' &&
                             !rights.containsAll(['config.read', 'secret.read'])
                     ? null
@@ -996,6 +1033,8 @@ class _GrantDialogState extends State<GrantDialog> {
                             rights.remove('secret.read');
                         } else {
                           rights.remove(permission.key);
+                          if (permission.key == 'config.read')
+                            rights.remove('delivery.read');
                           if (permission.key == 'secret.name')
                             rights.remove('secret.compare');
                         }
@@ -1004,7 +1043,7 @@ class _GrantDialogState extends State<GrantDialog> {
                       }),
               ),
             const Text(
-              'Comparison requires names and owner delivery on a new-format revision. Export requires both reads and a complete current share. Write permissions allow proposals for all local entries of that kind.',
+              'Activity includes timestamps and revisions across this set and environment. Check results stay private. Comparison requires names and owner delivery on a new-format revision. Export requires both reads and a complete current share. Write permissions allow proposals for all local entries of that kind.',
               style: small,
             ),
           ],

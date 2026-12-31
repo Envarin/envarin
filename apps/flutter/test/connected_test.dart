@@ -323,7 +323,221 @@ void main() {
       await tester.enterText(find.byType(TextField), 'token');
       await tester.pump();
       expect(find.text('URL'), findsNothing);
+      await tester.tap(find.byTooltip('Clear search'));
+      await tester.pump();
+      expect(find.text('URL'), findsOneWidget);
       await tester.pumpWidget(const SizedBox());
+    },
+  );
+
+  test(
+    'delivery activity requires an explicit current read grant and exact scope',
+    () {
+      expect(validRights({'delivery.read'}), isFalse);
+      expect(validRights({'delivery.read', 'config.read'}), isTrue);
+      final grant = {
+        'rights': 'config.read,delivery.read',
+        'stale': false,
+        'historical': false,
+        'pending': false,
+      };
+      expect(sharesActivity(grant), isTrue);
+      for (final key in ['pending', 'stale', 'historical']) {
+        expect(sharesActivity({...grant, key: true}), isFalse);
+      }
+      const invite = {'outgoing': false, 'usable': true, 'state': 'active'};
+      expect(activeIncoming(invite), isTrue);
+      expect(activeIncoming({...invite, 'membership_limit': 1}), isFalse);
+      expect(activeIncoming({...invite, 'outgoing': true}), isFalse);
+      expect(activeIncoming({...invite, 'usable': false}), isFalse);
+      const pub = {'kind': 'published', 'recorded': 100, 'revision': 9};
+      const data = {
+        'project': 'p',
+        'set': 's',
+        'environment': 'e',
+        'revision': 9,
+        'source': 'g',
+        'events': [pub],
+      };
+      DeliveryActivity parse(Json row) =>
+          DeliveryActivity.parse(row, 'p', 's', 'e', 9, 'g');
+      expect(parse(data).events.keys, ['published']);
+      for (final field in [
+        'project',
+        'set',
+        'environment',
+        'revision',
+        'source',
+      ]) {
+        expect(() => parse({...data, field: 'other'}), throwsFormatException);
+      }
+      for (final events in [
+        [],
+        [pub, pub],
+        [
+          pub,
+          {...pub, 'kind': 'export', 'format': 'txt'},
+        ],
+        [
+          pub,
+          {...pub, 'kind': 'environment', 'revision': 10},
+        ],
+        [
+          pub,
+          {...pub, 'kind': 'deployed'},
+        ],
+        [
+          {...pub, 'revision': 8},
+        ],
+      ]) {
+        expect(() => parse({...data, 'events': events}), throwsFormatException);
+      }
+    },
+  );
+
+  testWidgets(
+    'a delivery receipt or a reported check never implies a deployed revision',
+    (tester) async {
+      final activity = DeliveryActivity.parse(
+        {
+          'project': 'p',
+          'set': 's',
+          'environment': 'e',
+          'revision': 9,
+          'source': 'g',
+          'events': [
+            for (final name in ['published', 'release', 'exit', 'environment'])
+              {'kind': name, 'recorded': 100, 'revision': 9},
+            {'kind': 'export', 'revision': 7, 'format': 'json', 'recorded': 90},
+          ],
+        },
+        'p',
+        's',
+        'e',
+        9,
+        'g',
+      );
+      Future<void> show(DeliveryPanel panel) => tester.pumpWidget(
+        MaterialApp(
+          theme: theme(),
+          home: Scaffold(body: SingleChildScrollView(child: panel)),
+        ),
+      );
+      await show(DeliveryPanel(revision: 9, activity: activity));
+      expect(find.text('Revision 9'), findsOneWidget);
+      expect(find.textContaining('Earlier'), findsOneWidget);
+      expect(find.text('Unknown'), findsOneWidget);
+      expect(find.textContaining('Result unverified'), findsOneWidget);
+      expect(find.textContaining('Job report received'), findsOneWidget);
+      await show(const DeliveryPanel(revision: 9, restricted: true));
+      expect(find.text('Activity not shared'), findsWidgets);
+      expect(find.textContaining('Earlier'), findsNothing);
+      await show(const DeliveryPanel(revision: 9));
+      expect(find.text('Activity unavailable'), findsWidgets);
+    },
+  );
+
+  test(
+    'verified checks distinguish partial results from stale reports and job exits',
+    () {
+      final now = DateTime.fromMillisecondsSinceEpoch(1000000);
+      final good = {'observed': '1000', 'mode': 'environment', 'success': true};
+      final mixed = [
+        good,
+        {...good, 'success': false},
+        {...good, 'mode': 'exit'},
+      ];
+      expect(
+        verifiedRuntimeSummary(mixed, true, now),
+        contains('1 matching  ·  1 differing'),
+      );
+      expect(
+        verifiedRuntimeSummary([mixed.last], true, now),
+        contains('unknown'),
+      );
+      expect(verifiedRuntimeSummary(mixed, false, now), contains('unknown'));
+      expect(
+        verifiedRuntimeSummary(
+          mixed,
+          true,
+          now.add(const Duration(minutes: 6)),
+        ),
+        contains('unknown'),
+      );
+    },
+  );
+
+  testWidgets(
+    'investigation puts source and value differences first, filters and masks reclassified values',
+    (tester) async {
+      const meta = {'kind': 'config', 'origin': 'base'};
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: theme(),
+          home: Scaffold(
+            body: SharedComparison(
+              const {'environment': 'Staging'},
+              const {'environment': 'Production'},
+              7,
+              [
+                for (var i = 0; i < 20; i++)
+                  {
+                    'name': 'UNCHANGED_$i',
+                    'status': 'same',
+                    'before': meta,
+                    'after': meta,
+                    'left': '1',
+                    'right': '1',
+                  },
+                {
+                  'name': 'TIMEOUT',
+                  'status': 'changed',
+                  'before': meta,
+                  'after': meta,
+                  'left': '30',
+                  'right': '60',
+                },
+                {
+                  'name': 'TOKEN',
+                  'status': 'type',
+                  'before': meta,
+                  'after': {'kind': 'secret', 'origin': 'override'},
+                  'left': 'sensitive',
+                },
+                {
+                  'name': 'REGION',
+                  'status': 'source',
+                  'before': meta,
+                  'after': meta,
+                  'left': 'eu',
+                  'right': 'eu',
+                },
+                {
+                  'name': 'HIDDEN',
+                  'status': 'unknown',
+                  'before': meta,
+                  'left': '?',
+                },
+              ],
+            ),
+          ),
+        ),
+      );
+      expect(find.text('TIMEOUT').hitTestable(), findsOneWidget);
+      expect(find.textContaining('sensitive'), findsNothing);
+      await tester.tap(find.text('Differences  3'));
+      await tester.pumpAndSettle();
+      expect(find.text('Source changed'), findsOneWidget);
+      expect(find.text('UNCHANGED_0'), findsNothing);
+      await tester.tap(find.text('Unknown  1'));
+      await tester.pumpAndSettle();
+      expect(find.text('HIDDEN'), findsOneWidget);
+      expect(find.text('TIMEOUT'), findsNothing);
+      await tester.binding.setSurfaceSize(const Size(340, 540));
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+      await tester.pumpWidget(const SizedBox());
+      await tester.binding.setSurfaceSize(null);
     },
   );
 

@@ -22,6 +22,7 @@ import 'export_native.dart'
     as outputFile;
 
 part 'sharing.dart';
+part 'investigation.dart';
 part 'recovery.dart';
 part 'continuous.dart';
 part 'proposals.dart';
@@ -58,6 +59,7 @@ part 'change_dialogs.dart';
 
 enum PageId {
   identities('Relationships', LucideIcons.contact),
+  investigate('Investigate', LucideIcons.search),
   projects('Projects', LucideIcons.box),
   config('Configuration', LucideIcons.slidersHorizontal),
   rotations('Secret rotation', LucideIcons.refreshCw),
@@ -114,6 +116,7 @@ class _ConnectedState extends State<ConnectedScreen>
       (workloadTab == 'trust' || workloadTab == 'monitor');
   Json? project, doc, view;
   Json? selectedInvite, receivedGrant;
+  DeliveryActivity? activity;
   final List<Json> availableShares = [];
   List<Json> proposals = [], sent = [];
   final search = TextEditingController();
@@ -156,7 +159,11 @@ class _ConnectedState extends State<ConnectedScreen>
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     agentTimer = Timer.periodic(const Duration(seconds: 30), (_) {
-      if (page == PageId.audit && mounted && !busy) setState(() {});
+      if ((page == PageId.audit ||
+              page == PageId.investigate && selectedInvite == null) &&
+          mounted &&
+          !busy)
+        setState(() {});
       if ((agentPage || page == PageId.recertification || trustTab) &&
           env != 'base' &&
           session != null &&
@@ -235,6 +242,7 @@ class _ConnectedState extends State<ConnectedScreen>
 
   void clear() {
     shareExpiry?.cancel();
+    activity = null;
     resetReviews();
     auditSnapshot = null;
     hide();
@@ -310,7 +318,9 @@ class _ConnectedState extends State<ConnectedScreen>
         end(expired: true);
         return;
       }
-      final readingShare = page == PageId.sharing && receivedGrant != null;
+      final readingShare =
+          receivedGrant != null ||
+          page == PageId.investigate && selectedInvite != null;
       if (readingShare && status != 485 && status != 486 && status != 487)
         clear();
       if (status == 403 && session != null) {
@@ -387,6 +397,8 @@ class _ConnectedState extends State<ConnectedScreen>
           'The change or approval requirements have moved. Refresh and check the current status before retrying.',
         409 when page == PageId.deployments =>
           'The revision, release or required Agent status changed. Refresh Deployments before retrying.',
+        409 when page == PageId.investigate =>
+          'The revision or access changed. Refresh Investigate and reopen the environment.',
         409 when readingShare =>
           'This share has changed. Refresh Recipient access and check the latest revision.',
         409 =>
@@ -456,6 +468,7 @@ class _ConnectedState extends State<ConnectedScreen>
       case PageId.projects:
         project = null;
         rows = await ws.projects();
+      case PageId.investigate:
       case PageId.sharing:
         rows = await ws.accessList();
       case PageId.devices:
@@ -485,6 +498,7 @@ class _ConnectedState extends State<ConnectedScreen>
     final pid = project!['id'] as String;
     final previous = set ?? doc?['set'];
     final target = environment ?? env;
+    activity = null;
     graph = null;
     releases = [];
     trustRows = null;
@@ -513,6 +527,12 @@ class _ConnectedState extends State<ConnectedScreen>
     final selected =
         sets.where((s) => s['id'] == previous).firstOrNull ?? sets.first;
     final head = await ws.head(pid, selected['id'], revision: selected['head']);
+    if ((page == PageId.config || page == PageId.deployments) &&
+        env != 'base') {
+      final result = await ws.activityFor(head, env);
+      if (!mounted || session == null) return;
+      activity = result;
+    }
     if (page == PageId.references && env != 'base') {
       final linked = ws.referenceGraph(
         head,
@@ -596,7 +616,9 @@ class _ConnectedState extends State<ConnectedScreen>
     }
   }
 
-  Future<void> refresh() => page == PageId.recertification
+  Future<void> refresh() => page == PageId.investigate && selectedInvite != null
+      ? refreshInvestigation()
+      : page == PageId.recertification
       ? loadReviews(env)
       : page == PageId.audit
       ? loadAudit()
@@ -666,7 +688,7 @@ class _ConnectedState extends State<ConnectedScreen>
     final file = await readVault();
     if (file == null) return;
     await ws.select(member, file, data['device'], rootPassword: data['root']);
-    await load(member['owner'] == true ? PageId.projects : PageId.sharing);
+    await startRelationship();
   }
 
   Future<void> create(String type) async {
@@ -922,6 +944,9 @@ class _ConnectedState extends State<ConnectedScreen>
                                       letterSpacing: -.8,
                                     ),
                                   ),
+                                  if (page == PageId.investigate &&
+                                      selectedInvite != null)
+                                    backToEnvironments(),
                                   if (page == PageId.identities)
                                     action(
                                       LucideIcons.plus,
@@ -971,7 +996,9 @@ class _ConnectedState extends State<ConnectedScreen>
                                 ],
                               ),
                               const SizedBox(height: 20),
-                              if (page == PageId.sharing)
+                              if (page == PageId.investigate)
+                                ...investigations()
+                              else if (page == PageId.sharing)
                                 ...sharing()
                               else if (page == PageId.reviews)
                                 ...reviewInbox()
@@ -1342,6 +1369,10 @@ class _ConnectedState extends State<ConnectedScreen>
         ],
       ),
       const SizedBox(height: 18),
+      if (view != null && env != 'base') ...[
+        deliveryPanel(),
+        const SizedBox(height: 16),
+      ],
       if (view != null)
         panel(
           Column(

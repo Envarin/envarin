@@ -54,6 +54,8 @@ extension _Deployments on _ConnectedState {
       ),
       if (report != null) ...[
         const SizedBox(height: 18),
+        deliveryPanel(),
+        const SizedBox(height: 16),
         if (report['lease']?['present'] == true)
           Text(
             leaseReady(report['lease'])

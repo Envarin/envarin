@@ -241,6 +241,19 @@ Widget _detail(String title, String value) => Padding(
   ),
 );
 
+// Only called with observations authenticated against the publication receipt.
+// Count reports, not hosts. A job exit says nothing about running inputs.
+String verifiedRuntimeSummary(List<Json> reports, bool live, DateTime now) {
+  final states = reports
+      .map((row) => observationStatus(row, live, now))
+      .toList();
+  final matches = states.where((s) => s == 'Match').length;
+  final mismatches = states.where((s) => s == 'Mismatch').length;
+  if (matches + mismatches == 0)
+    return 'Deployed configuration unknown · No current verified environment checks';
+  return 'Verified environment checks  ·  $matches matching  ·  $mismatches differing';
+}
+
 class EvidenceDialog extends StatefulWidget {
   final Json data;
   final String scope;
@@ -301,6 +314,12 @@ class _EvidenceState extends State<EvidenceDialog> {
                   sky,
                 ),
               ],
+            ),
+            const SizedBox(height: 12),
+            Text(verifiedRuntimeSummary(reports, live, now), style: label),
+            const Text(
+              'Results apply only to the reporting instances at observation time. Job exits are excluded.',
+              style: small,
             ),
             _detail('Release', data['id']),
             _detail('Receipt', data['receipt']),

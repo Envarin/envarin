@@ -71,6 +71,18 @@ Use matching builds and server schema V25. For a first rehearsal use two environ
 5. For masked secret comparison grant **Compare secrets without reading values** on both sides. This includes name visibility and requires owner delivery. On a legacy set publish a revision with the updated owner client first. The owner seals a fresh random comparison key into each revision. Only the owner computes HMAC-SHA-256 tags scoped to project, set, revision, recipient membership, device and name. The tags travel inside encrypted views. Rust returns comparison results without the tags. A follow-up delivery can also report a change since the preceding delivery. Names alone grant neither capability. Full readers on both sides can compare locally. A mixed full-read and comparison-only pair returns unknown.
 6. For a local plaintext file use **Export file** on an environment. A recipient needs both read permissions and export in a single current, complete grant. Choose shell, python-dotenv, Docker, kubectl, Ansible or JSON. Desktop creates a new file with owner-only permissions and refuses overwrite. Web reports a download request and cannot confirm the browser saved it. The receipt contains metadata only. File handoff gives no evidence of what is running.
 
+### Investigate a reported difference
+
+Unlock the relationship that has access. **Investigate** opens automatically for active incoming invitations. Search the owner, project or environment, open an environment and verify the owner device code independently. When several sets are readable, the client opens their current projections locally to show their encrypted titles. Pinned historical versions, pending grants and write-only proposals remain under **Recipient access**.
+
+Search a key and choose **Compare environments**. The comparison carries over the search and shows differences first. Clear the search to see counts for all visible rows. Changes in source or type count as differences. Unknown entries have their own filter. Refresh rechecks the invitation and current revision. Times in delivery activity are UTC.
+
+- **Approved** is the published revision of the set, including immediate updates. A draft or pending proposal has no effect here. This label does not certify a particular number of approvers.
+- **Exported** shows the last reported file handoff for that set and environment across all exporters. An earlier revision can still have identical effective values. No report leaves manual exports and supplier edits unaccounted for.
+- **Deployed** stays unknown in shared views. A release, job exit or encrypted report arriving does not establish a running revision. On the owner device open **Deployments**, verify the release against the original receipt and inspect signed environment checks by instance. Results age out after five minutes. With a file-only supplier ask them to confirm the revision and reconcile any direct changes.
+
+Owners can explicitly share activity with **Read variables** and **See export, release and report activity** on each environment. Existing shares keep their permissions. This may reveal the latest activity before an invitation began. The permission excludes export authority, device identities and check results. Activity is server-reported metadata and can be incomplete. Upgrade the server and participating clients and Agents before using the new grant right.
+
 ### Share an environment with a deployment partner
 
 Use separate browser profiles for the three disposable accounts to keep Keycloak sessions separate. Refresh **Recipient access** after the other person takes a step. Invitations are visible inside Envarin. No email is sent.

@@ -909,6 +909,17 @@ Future<void> exerciseExchange(
     await owner.share(side.$1, set, 3, {'config.read', 'secret.name'}, side.$3);
   }
   final names = await compare();
+  await denied(
+    recipient.delivery(
+      project,
+      set,
+      stage,
+      3,
+      source: (await grant(a.$2))['id'],
+    ),
+    403,
+  );
+  await denied(recipient.delivery(project, set, stage, 3), 403);
   check(
     names['rows'].any((r) => r['name'] == 'TOKEN' && r['status'] == 'unknown'),
   );
@@ -922,11 +933,28 @@ Future<void> exerciseExchange(
       'config.read',
       'secret.name',
       'secret.compare',
+      'delivery.read',
     }, side.$3);
   }
   final same = await compare();
   check(same['rows'].any((r) => r['name'] == 'TOKEN' && r['status'] == 'same'));
   final old = await grant(b.$2);
+  check(
+    (await recipient.activityFor(old, prod, recipient: b.$2))!.events.length ==
+        1,
+  );
+  await denied(
+    recipient.delivery(project, set, stage, 3, source: old['id']),
+    403,
+  );
+  await denied(
+    recipient.delivery(project, set, prod, 2, source: old['id']),
+    409,
+  );
+  await denied(
+    supplier.delivery(project, set, prod, 3, source: old['id']),
+    403,
+  );
   check(
     (await recipient.comparisonTargets(
           a.$2,
@@ -949,6 +977,10 @@ Future<void> exerciseExchange(
     recipient.compareShared(a.$2, await grant(a.$2), b.$2, old),
     409,
   );
+  await denied(
+    recipient.delivery(project, set, prod, 3, source: old['id']),
+    403,
+  );
   final changed = await compare();
   final view = await recipient.readShared(b.$2, await grant(b.$2));
   check(
@@ -959,7 +991,9 @@ Future<void> exerciseExchange(
   check(view['entries'].any((r) => r['changed_since_delivery'] == true));
   final visible = jsonEncode([view, names, same, changed]);
   check(!visible.contains(token) && !visible.contains('equality'));
+  final replaced = await grant(b.$2);
   await owner.share(b.$1, set, 4, {
+    'delivery.read',
     'config.read',
     'secret.read',
     'export',
@@ -975,6 +1009,22 @@ Future<void> exerciseExchange(
       write: (s) async => saveNewFile(file.path, s),
     );
     check(await write());
+    await denied(
+      recipient.delivery(project, set, prod, 4, source: replaced['id']),
+      403,
+    );
+    final production = await recipient.activityFor(
+      await grant(b.$2),
+      prod,
+      recipient: b.$2,
+    );
+    check(
+      production!.events['export']!.format == 'json' &&
+          production.events.length == 2,
+    );
+    check(
+      (await owner.delivery(project, set, stage, 4)).events['export'] == null,
+    );
     check(
       jsonDecode(file.readAsStringSync())['TOKEN'] == 'replaced-$token' &&
           file.statSync().mode & 63 == 0,
@@ -1197,7 +1247,7 @@ Future<void> exerciseDistribution(
     outgoing,
     set,
     (await current())['revision'],
-    {'config.read', 'secret.read', 'export'},
+    {'config.read', 'delivery.read', 'secret.read', 'export'},
     code,
     pinned: pinned,
   );
@@ -1215,6 +1265,16 @@ Future<void> exerciseDistribution(
   await change('TOKEN', 'new-private-value', secret: true);
   check((await read()).length == 2 && (await grant())['pending'] == true);
   final held = (await grant())['id'];
+  await denied(
+    recipient.delivery(
+      project,
+      set,
+      env,
+      (await current())['revision'],
+      source: held,
+    ),
+    409,
+  );
   final receipt = await owner.distribution.receipt(set, held);
   check(
     !jsonEncode(receipt).contains('TOKEN') &&
@@ -1264,6 +1324,16 @@ Future<void> exerciseDistribution(
   await approve(pinned: true);
   final fixed = await received();
   await change('TIMEOUT', '180');
+  await denied(
+    recipient.delivery(
+      project,
+      set,
+      env,
+      fixed['revision'],
+      source: fixed['id'],
+    ),
+    409,
+  );
   check(
     (await received())['revision'] == fixed['revision'] &&
         (await read()).any((r) => r['value'] == '120'),
@@ -1983,6 +2053,38 @@ Future<void> exerciseDeployments(
   check(stdin.readLineSync() == 'OBSERVED');
   final verified = await owner.inspectRelease(head, env, row, issued.receipt);
   final reports = (verified['observations'] as List).cast<Json>();
+  final rawActivity =
+      await owner.api.request(
+            'GET',
+            '/v1/sets/$set/delivery/$env/${head["revision"]}/owner',
+            relationship: owner.relationship,
+          )
+          as Json;
+  check(
+    rawActivity.keys.every(
+      const {
+        'project',
+        'set',
+        'environment',
+        'revision',
+        'source',
+        'events',
+      }.contains,
+    ),
+  );
+  for (final event in (rawActivity['events'] as List).cast<Json>()) {
+    check(
+      event.keys.every(
+        const {'kind', 'revision', 'format', 'recorded'}.contains,
+      ),
+    );
+  }
+  final activity = await owner.delivery(project, set, env, head['revision']);
+  check(
+    activity.events['release']?.revision == head['revision'] &&
+        activity.events['environment']?.revision == head['revision'] &&
+        !activity.events.containsKey('exit'),
+  );
   check(
     reports.length == 2 &&
         reports
