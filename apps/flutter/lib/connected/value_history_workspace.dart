@@ -23,7 +23,7 @@ class ValuePublication {
   final String publisher;
   final int? requiredApprovals;
   final List<String> approvers;
-  final DateTime? exported;
+  final DateTime? exported, confirmed;
   final String? format;
   const ValuePublication._(
     this.revision,
@@ -33,6 +33,7 @@ class ValuePublication {
     this.requiredApprovals,
     this.approvers,
     this.exported,
+    this.confirmed,
     this.format,
   );
 }
@@ -121,6 +122,7 @@ class ValueHistory {
           approvals as int?,
           List.unmodifiable(voters),
           exported == null ? null : timestamp(exported),
+          row['confirmed'] == null ? null : timestamp(row['confirmed']),
           format as String?,
         ),
       );

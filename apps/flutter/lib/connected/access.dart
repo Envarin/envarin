@@ -10,6 +10,7 @@ const grantLabels = {
   'config.write': 'Propose variable changes',
   'secret.write': 'Propose secret changes',
   'export': 'Export configuration',
+  'deployment.confirm': 'Confirm deployment of an exported revision',
 };
 
 bool validRights(Set<String> rights) =>
@@ -19,6 +20,7 @@ bool validRights(Set<String> rights) =>
     (!rights.contains('delivery.read') || rights.contains('config.read')) &&
     (!rights.contains('secret.compare') ||
         (rights.contains('secret.name') && !rights.contains('secret.read'))) &&
+    (!rights.contains('deployment.confirm') || rights.contains('export')) &&
     (!rights.contains('export') ||
         rights.containsAll(['config.read', 'secret.read']));
 

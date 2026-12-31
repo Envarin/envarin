@@ -164,6 +164,13 @@ extension _Exchange on _ConnectedState {
     notice =
         '${outputFile.handoff}. ${reported ? "Export reported." : "Receipt failed. Check the local destination before retrying."} Runtime unknown.';
     if (!reported) return;
+    if (page == PageId.supplier) {
+      if (confirmableGrant(active)) {
+        final files = await ws.handoffs(row!, active);
+        if (mounted && receivedGrant == active) handoffs = files;
+      }
+      return;
+    }
     final recent = await ws.activityFor(active, environment, recipient: row);
     if (!mounted || session == null || (receivedGrant ?? doc) != active) return;
     activity = recent;
@@ -451,6 +458,7 @@ class _SharedComparisonState extends State<SharedComparison> {
 
   Widget side(Json env, DeliveryActivity? activity, bool restricted) {
     final exported = activity?.events['export'];
+    final supplier = activity?.events['supplier'];
     final report = activity?.events['environment'];
     final older = exported != null && exported.revision < widget.revision;
     return Container(
@@ -475,7 +483,9 @@ class _SharedComparisonState extends State<SharedComparison> {
             style: small.copyWith(color: older ? const Color(0xff95510a) : ink),
           ),
           Text(
-            report == null
+            supplier != null
+                ? 'Deployed  ·  Supplier reported r${supplier.revision}${supplier.revision < widget.revision ? " (earlier)" : ""}  ·  Runtime unverified'
+                : report == null
                 ? 'Deployed  ·  Unknown'
                 : 'Deployed  ·  Unknown  ·  r${report.revision} check unverified',
             style: small.copyWith(color: ink),

@@ -552,6 +552,7 @@ fn rights_valid(rights: &str) -> bool {
                 "config.read"
                     | "config.write"
                     | "delivery.read"
+                    | "deployment.confirm"
                     | "export"
                     | "history.read"
                     | "secret.compare"
@@ -565,7 +566,8 @@ fn rights_valid(rights: &str) -> bool {
         previous = item;
     }
     let has = |right| rights.split(',').any(|p| p == right);
-    (!has("delivery.read") || has("config.read"))
+    (!has("deployment.confirm") || has("export"))
+        && (!has("delivery.read") || has("config.read"))
         && (!has("history.read") || has("delivery.read"))
         && (!has("secret.compare") || (has("secret.name") && !has("secret.read")))
         && (!has("export") || (has("config.read") && has("secret.read")))
@@ -641,6 +643,14 @@ enum Command {
     },
     Deploy {
         request: Box<deployment::Deployment>,
+    },
+    ConfirmDeployment {
+        access: Box<Access>,
+        set: String,
+        revision: u32,
+        view: distribution::Delivered,
+        receipt: String,
+        format: String,
     },
     Export {
         access: Box<Access>,
@@ -790,6 +800,35 @@ impl Command {
             }
             Self::CompareShared { set, left, right } => {
                 comparison::shared(h, root, &set, *left, *right)
+            }
+            Self::ConfirmDeployment {
+                access,
+                set,
+                revision,
+                view,
+                receipt,
+                format,
+            } => {
+                access.validate(h, root, false)?;
+                access.check_view(&view, &set)?;
+                let c = &view.context;
+                ensure(
+                    c[2] == revision.to_string()
+                        && rights_valid(&c[5])
+                        && c[5].split(',').any(|r| r == "deployment.confirm")
+                        && crate::scenario::uuid(&receipt)
+                        && matches!(
+                            format.as_str(),
+                            "dotenv" | "shell" | "docker" | "pod" | "ansible" | "json"
+                        ),
+                )?;
+                let data: Value = view.open(h, "view")?;
+                ensure(data.get("incomplete").is_none())?;
+                // This states what the operator deployed. It is separate from signed workload checks.
+                Ok(
+                    json!({"signature":h.0.sign(&(VERSION,"deployment-confirmation",&c[0],&set,
+                    &access.record.binding[1],&c[2],&c[3],&c[6],&receipt,&format,&c[4]))?}),
+                )
             }
             Self::Export {
                 access,
@@ -1055,6 +1094,10 @@ mod tests {
         }
         assert!(!rights_valid("config.read,history.read"));
         assert!(rights_valid("config.read,delivery.read,history.read"));
+        assert!(!rights_valid("config.read,deployment.confirm,secret.read"));
+        assert!(rights_valid(
+            "config.read,deployment.confirm,export,secret.read"
+        ));
         assert!(!rights_valid("delivery.read"));
         assert!(rights_valid("config.read,delivery.read"));
         assert!(!rights_valid("secret.compare"));

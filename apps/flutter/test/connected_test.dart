@@ -330,6 +330,69 @@ void main() {
     },
   );
 
+  test('deployment confirmation requires a current complete export grant', () {
+    const rights = {
+      'config.read',
+      'secret.read',
+      'export',
+      'deployment.confirm',
+    };
+    expect(validRights(rights), isTrue);
+    for (final flag in ['config.read', 'secret.read', 'export']) {
+      expect(validRights({...rights}..remove(flag)), isFalse);
+    }
+    final g = {
+      'rights': rights.join(','),
+      'stale': false,
+      'pending': false,
+      'historical': false,
+    };
+    expect(confirmableGrant(g), isTrue);
+    for (final flag in ['stale', 'pending', 'historical']) {
+      expect(confirmableGrant({...g, flag: true}), isFalse);
+    }
+    expect(
+      confirmableGrant({...g, 'rights': 'config.read,secret.read,export'}),
+      isFalse,
+    );
+  });
+
+  testWidgets(
+    'supplier distinguishes votes from publication and never renders payloads',
+    (tester) async {
+      Future<void> show(Json changes) => tester.pumpWidget(
+        MaterialApp(
+          theme: theme(),
+          home: Scaffold(
+            body: SupplierProposal({
+              'id': '12345678',
+              'revision': 8,
+              'kind': 'secret',
+              'status': 'review',
+              'required': 2,
+              'approved': 2,
+              'internal_required': 1,
+              'internal_approved': 0,
+              'value': 'private-content',
+              ...changes,
+            }),
+          ),
+        ),
+      );
+      await show({});
+      expect(find.text('Awaiting approvals'), findsOneWidget);
+      expect(find.textContaining('0/1 internal'), findsOneWidget);
+      expect(find.textContaining('private-content'), findsNothing);
+      await show({'internal_approved': 1});
+      expect(find.textContaining('Awaiting publication'), findsOneWidget);
+      expect(find.textContaining('Published'), findsNothing);
+      await show({'status': 'applied', 'published_revision': 9});
+      expect(find.text('Published r9'), findsOneWidget);
+      await show({'status': 'stale'});
+      expect(find.text('Outdated'), findsOneWidget);
+    },
+  );
+
   test(
     'delivery activity requires an explicit current read grant and exact scope',
     () {
@@ -429,6 +492,30 @@ void main() {
       expect(find.text('Unknown'), findsOneWidget);
       expect(find.textContaining('Result unverified'), findsOneWidget);
       expect(find.textContaining('Job report received'), findsOneWidget);
+      final reported = DeliveryActivity.parse(
+        {
+          'project': 'p',
+          'set': 's',
+          'environment': 'e',
+          'revision': 9,
+          'source': 'g',
+          'events': [
+            {'kind': 'published', 'revision': 9, 'recorded': 100},
+            {'kind': 'supplier', 'revision': 8, 'recorded': 90},
+          ],
+        },
+        'p',
+        's',
+        'e',
+        9,
+        'g',
+      );
+      await show(DeliveryPanel(revision: 9, activity: reported));
+      expect(
+        find.textContaining('Supplier reported r8  ·  Earlier'),
+        findsOneWidget,
+      );
+      expect(find.textContaining('Runtime unverified'), findsOneWidget);
       await show(const DeliveryPanel(revision: 9, restricted: true));
       expect(find.text('Activity not shared'), findsWidgets);
       expect(find.textContaining('Earlier'), findsNothing);

@@ -1028,6 +1028,8 @@ class _GrantDialogState extends State<GrantDialog> {
                             !rights.contains('delivery.read') ||
                         permission.key == 'delivery.read' &&
                             !rights.contains('config.read') ||
+                        permission.key == 'deployment.confirm' &&
+                            !rights.contains('export') ||
                         permission.key == 'export' &&
                             !rights.containsAll(['config.read', 'secret.read'])
                     ? null
@@ -1053,10 +1055,12 @@ class _GrantDialogState extends State<GrantDialog> {
                         }
                         if (!rights.containsAll(['config.read', 'secret.read']))
                           rights.remove('export');
+                        if (!rights.contains('export'))
+                          rights.remove('deployment.confirm');
                       }),
               ),
             const Text(
-              'Activity covers this set and environment. History requires activity and shares publisher and approver names for up to 32 revisions from this grant. Secret history requires comparison or read access. Comparison requires names and owner delivery on a new-format revision. Export requires both reads and a complete current share. Write permissions allow proposals for all local entries of that kind.',
+              'Activity covers this set and environment. History requires activity and shares publisher and approver names for up to 32 revisions from this grant. Secret history requires comparison or read access. Comparison requires names and owner delivery on a new-format revision. Export requires both reads and a complete current share. Confirmation requires export and records a supplier statement only. Write permissions allow proposals for all local entries of that kind.',
               style: small,
             ),
           ],

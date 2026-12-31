@@ -24,7 +24,7 @@ The connected UI manages owner-held sets. It signs encrypted changes locally, de
 
 ### Continuous customer recovery
 
-Use matching V25 builds and synthetic data. The project still needs its online database and the owner's active Keycloak relationship. Use the customer-controlled card for continuous recovery. A snapshot kit works only on an unprotected project at its recorded revision.
+Use matching V26 builds and synthetic data. The project still needs its online database and the owner's active Keycloak relationship. Use the customer-controlled card for continuous recovery. A snapshot kit works only on an unprotected project at its recorded revision.
 
 1. Enroll at least one other person in the customer organization. On each custodian's selected relationship, find the current device under **Devices** and transmit its full fingerprint independently to the owner. Verify the person's identity and organization separately. A supplier relationship or another device belonging to the owner cannot serve as a custodian.
 2. As owner, create the environments and at least one set. In **Configuration → Continuous recovery → Set up coverage**, paste the verified fingerprints and choose a threshold for each environment. For example, testing may require one of two people and production two of three. A set contains all environments. **Every environment must reach quorum** for the project to move. The same person can serve on multiple rosters and counts once per roster. Use one device per person across the project.
@@ -62,7 +62,7 @@ Use matching client and server builds. This Community experiment is for syntheti
 
 ### Import, compare and export a service
 
-Use matching builds and server schema V25. For a first rehearsal use two environments in one set and the same recipient relationship and device for both.
+Use matching builds and server schema V26. For a first rehearsal use two environments in one set and the same recipient relationship and device for both.
 
 1. In **Configuration**, select the destination set and scope. Choose **Import file**. Literal .env accepts UTF-8 assignments, comments on their own lines, quoted multiline values and empty strings. Use Docker mode for literal quotes, spaces or interpolation syntax. No shell is executed. Resolve duplicates before importing. The input limit is 48 KiB and 256 entries. The resulting document and each sealed view must also fit their packet budgets.
 2. Check the names and empty markers locally. New entries start as secrets. Select **Variable** only for ordinary data. Existing entries keep their classification and require an explicit checkbox to replace. Referenced inputs are skipped. Unlisted entries stay in place. Review the affected sets and submit one change through the usual approval policy. A Base change can affect several environments.
@@ -79,7 +79,7 @@ Search a key and choose **Compare environments**. The comparison carries over th
 
 - **Approved** is the published revision of the set, including immediate updates. A draft or pending proposal has no effect here. This label does not certify a particular number of approvers.
 - **Exported** shows the last reported file handoff for that set and environment across all exporters. An earlier revision can still have identical effective values. No report leaves manual exports and supplier edits unaccounted for.
-- **Deployed** stays unknown in shared views. A release, job exit or encrypted report arriving does not establish a running revision. On the owner device open **Deployments**, verify the release against the original receipt and inspect signed environment checks by instance. Results age out after five minutes. With a file-only supplier ask them to confirm the revision and reconcile any direct changes.
+- **Deployed** identifies the latest supplier-reported revision when present. An earlier revision is flagged. Without a supplier report the deployed revision stays unknown here. A release, job exit or encrypted report arriving does not establish a running revision. On the owner device open **Deployments**, verify the release against the original receipt and inspect signed environment checks by instance. Results age out after five minutes. With a file-only supplier ask them to confirm the revision and reconcile any direct changes.
 
 Owners can explicitly share activity with **Read variables** and **See export, release and report activity** on each environment. Existing shares keep their permissions. This may reveal the latest activity before an invitation began. The permission excludes export authority, device identities and check results. Activity is server-reported metadata and can be incomplete. Upgrade the server and participating clients and Agents before using the new grant right.
 
@@ -103,6 +103,16 @@ Use separate browser profiles for the three disposable accounts to keep Keycloak
 6. Change a timeout as the owner. Refresh the member’s view and check the new value. Rotate an already shared password, then introduce another secret. By default the existing password follows publication and the new entry stays hidden. Open **Manage shares → Review entries** as the owner to inspect the withheld names, reselect rights and explicitly release the current set within those rights.
 7. **Stop sharing** revokes one set, while **Revoke invitation** ends access to every set under that invitation. Neither can erase previously obtained data.
 
+### Supplier workflow
+
+Open **Supplier** under the intended relationship and select an active environment. Choose a set when several are shared. The screen lists grants for proposals or exports. **Investigate** handles read-only access. The owner must grant each permission explicitly.
+
+1. Choose **Propose variable change** or **Propose secret change**. Pick a visible local entry or enter the owner-provided entry ID. Write-only access does not reveal the original name or value. Keep the proposal ID to track the decision.
+2. **Refresh status** shows the latest 100 proposals for the invitation, filtered to your selected set. Check the original revision, approval count for this environment and internal minimum where required. Votes alone cannot publish a change. Check for **Published** and its exact revision. If another revision has since been published, the download always uses the current approved revision.
+3. **Download approved** requires both read permissions and **Export configuration**. Verify the owner code, choose the format and confirm plaintext export. Keep the file private. The browser reports the download request and cannot tell whether you saved the file. A missing receipt leaves the download unconfirmed.
+4. After deploying the file, match its revision, format and export time under **Deployment reports**. Select **Confirm deployment** and review the environment and receipt before signing. This requires **Confirm deployment of an exported revision** in the grant used for that export. Only the latest 20 receipts on this device for the current grant and revision are listed. Each can be confirmed once. If access or the revision changes, check the new revision before exporting and deploying again.
+5. The owner and recipients with activity access can see the reported revision. Value history includes the last supplier report for each exact revision. The time records when the supplier confirmed the deployment. Check signed runtime evidence separately in **Deployments**.
+
 ### Propose a supplier change
 
 Use the matching server and connected Flutter builds. The proposal replaces one existing local entry in one environment. The owner can reject it without opening it. A supplier cannot use this flow to add entries, change their classification, edit the base or modify an imported reference.
@@ -124,7 +134,7 @@ Labels are unverified display metadata visible to the service. They are never us
 
 ### Review and publish governed changes
 
-Use matching client and server builds. This workflow is available in the connected web and desktop apps. Use the current V25 schema. Use synthetic data and separate browser profiles for owner and reviewer.
+Use matching client and server builds. This workflow is available in the connected web and desktop apps. Use the current V26 schema. Use synthetic data and separate browser profiles for owner and reviewer.
 
 1. As owner, open a project, choose **Changes**, select a set and choose a policy environment. The pending list and history cover the set across all environments. The environment selector controls which publication rules and reviewers you manage.
 2. Expand **Publication rules** and choose **Add reviewer**. Select a provisioned recipient and confirm the independent device code. Review authority alone does not grant configuration access. The recipient will see commit messages. Keep keys, values and sensitive operational details out of them.
@@ -138,7 +148,7 @@ See the [change control protocol](../../protocol/change-control.md) for signing,
 
 ### Compare revisions and roll back a set
 
-Use **History** on the connected owner device. Open a project and select the set to inspect. Deploy matching client and server builds. Use the current V25 schema.
+Use **History** on the connected owner device. Open a project and select the set to inspect. Deploy matching client and server builds. Use the current V26 schema.
 
 1. Choose a revision and environment on each side under **Compare configurations**. Compare two environments at the same revision, two versions of one environment or any combination in this set. **Swap sides** reverses the direction. Turn off **Differences only** to show matching entries.
 2. The local Rust engine compares effective entries by name and returns change labels and origin information. Both configuration and secret values remain hidden in this view. A rename appears as removal and addition. **Source changed** means the value matches but the origin, entry identity or reference revision changed. Set-wide flags cover changes to entries, links, defaults, schemas, Agent assignments and the title, even when the selected environments look identical.
@@ -201,7 +211,7 @@ Choose a concrete environment under **Configuration → Sharing policy**. Use **
 
 An owner can opt into [unattended redistribution](../../protocol/agent-v1.md#unattended-grant-redistribution) for an individual share. First enroll a dedicated [redistribution Agent](#manage-customer-operated-agents). In **Manage shares**, select the intended Agent by client and binding ID when sharing. Pinning disables delegation. Selecting no Agent uses owner delivery. After a policy change or a new secret review, select the binding again to resume Agent delivery.
 
-Publishing from the updated CLI or connected workspace triggers delivery on the owner device after publication. A failed delivery leaves that grant stale. Use **Retry delivery** after one missed revision or explicitly review and refresh a longer gap. Pre-upgrade grants remain manual until explicitly replaced. Use the matching server with migrations through V25. See the [distribution protocol](../../protocol/configuration-v1.md#managed-distribution).
+Publishing from the updated CLI or connected workspace triggers delivery on the owner device after publication. A failed delivery leaves that grant stale. Use **Retry delivery** after one missed revision or explicitly review and refresh a longer gap. Pre-upgrade grants remain manual until explicitly replaced. Use the matching server with migrations through V26. See the [distribution protocol](../../protocol/configuration-v1.md#managed-distribution).
 
 ### Manage customer-operated Agents
 
@@ -253,7 +263,7 @@ Save the new encrypted workload profile. Publish a new release for each affected
 
 #### Manage customer verifiers and monitor trust
 
-Use the matching V25 server and API grants. Open **Workload identities → Trust monitor** on the owner device. Choose the environment that administers the policy. **Needs attention** includes targets awaiting a proof, past their deadline, suspended or reporting a denial. It also includes independent verifiers with missing, stale or expiring certificate data.
+Use the matching V26 server and API grants. Open **Workload identities → Trust monitor** on the owner device. Choose the environment that administers the policy. **Needs attention** includes targets awaiting a proof, past their deadline, suspended or reporting a denial. It also includes independent verifiers with missing, stale or expiring certificate data.
 
 1. Complete [customer enrollment](../../integrations/protection/VERIFICATION.md) locally. Use **Remote attestation** to pin the verifier signing key and approved static PCRs 0–15. Changing this signer uses the same replacement workflow as changing the device. Confirm both new device keys and the new verifier fingerprint.
 2. Select **Configure verifier** on a confirmed, active policy. Verify the baseline ID and owner contact pin through an independent channel. Enter distinct SHA-256 fingerprints of the two TLS leaf certificates, the listener address and the verifier name from its certificate. Review the paths and peer pins. The app produces public profiles for an ordinary baseline. Use the [controlled update procedure](../../integrations/protection/ROLLOUT.md) for staged baselines.
@@ -265,7 +275,7 @@ Use the matching V25 server and API grants. Open **Workload identities → Trust
 
 ### Monitor and manage secret rotation
 
-Use matching web or desktop, server and Agent builds with schema V25. On the owner device open **Secret rotation** and choose a set and environment. Agent reports refresh every 30 seconds. Stored credentials require an explicit status check.
+Use matching web or desktop, server and Agent builds with schema V26. On the owner device open **Secret rotation** and choose a set and environment. Agent reports refresh every 30 seconds. Stored credentials require an explicit status check.
 
 #### Secrets stored in Envarin
 

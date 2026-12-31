@@ -23,6 +23,7 @@ import 'export_native.dart'
 
 part 'sharing.dart';
 part 'investigation.dart';
+part 'supplier.dart';
 part 'value_history.dart';
 part 'recovery.dart';
 part 'continuous.dart';
@@ -61,6 +62,7 @@ part 'change_dialogs.dart';
 enum PageId {
   identities('Relationships', LucideIcons.contact),
   investigate('Investigate', LucideIcons.search),
+  supplier('Supplier', LucideIcons.truck),
   projects('Projects', LucideIcons.box),
   config('Configuration', LucideIcons.slidersHorizontal),
   rotations('Secret rotation', LucideIcons.refreshCw),
@@ -118,6 +120,7 @@ class _ConnectedState extends State<ConnectedScreen>
   Json? project, doc, view;
   Json? selectedInvite, receivedGrant;
   DeliveryActivity? activity;
+  List<Handoff> handoffs = [];
   final List<Json> availableShares = [];
   List<Json> proposals = [], sent = [];
   final search = TextEditingController();
@@ -161,7 +164,8 @@ class _ConnectedState extends State<ConnectedScreen>
     WidgetsBinding.instance.addObserver(this);
     agentTimer = Timer.periodic(const Duration(seconds: 30), (_) {
       if ((page == PageId.audit ||
-              page == PageId.investigate && selectedInvite == null) &&
+              (page == PageId.investigate || page == PageId.supplier) &&
+                  selectedInvite == null) &&
           mounted &&
           !busy)
         setState(() {});
@@ -269,6 +273,7 @@ class _ConnectedState extends State<ConnectedScreen>
     selectedInvite = null;
     receivedGrant = null;
     availableShares.clear();
+    handoffs = [];
     sent = [];
     query = '';
     search.clear();
@@ -321,7 +326,8 @@ class _ConnectedState extends State<ConnectedScreen>
       }
       final readingShare =
           receivedGrant != null ||
-          page == PageId.investigate && selectedInvite != null;
+          (page == PageId.investigate || page == PageId.supplier) &&
+              selectedInvite != null;
       if (readingShare && status != 485 && status != 486 && status != 487)
         clear();
       if (status == 403 && session != null) {
@@ -400,6 +406,8 @@ class _ConnectedState extends State<ConnectedScreen>
           'The change or approval requirements have moved. Refresh and check the current status before retrying.',
         409 when page == PageId.deployments =>
           'The revision, release or required Agent status changed. Refresh Deployments before retrying.',
+        409 when page == PageId.supplier =>
+          'The approval, export or access changed. Refresh Supplier and check the current revision before acting.',
         409 when page == PageId.investigate =>
           'The revision or access changed. Refresh Investigate and reopen the environment.',
         409 when readingShare =>
@@ -471,6 +479,7 @@ class _ConnectedState extends State<ConnectedScreen>
       case PageId.projects:
         project = null;
         rows = await ws.projects();
+      case PageId.supplier:
       case PageId.investigate:
       case PageId.sharing:
         rows = await ws.accessList();
@@ -619,7 +628,9 @@ class _ConnectedState extends State<ConnectedScreen>
     }
   }
 
-  Future<void> refresh() => page == PageId.investigate && selectedInvite != null
+  Future<void> refresh() => page == PageId.supplier && selectedInvite != null
+      ? refreshSupplier()
+      : page == PageId.investigate && selectedInvite != null
       ? refreshInvestigation()
       : page == PageId.recertification
       ? loadReviews(env)
@@ -999,7 +1010,9 @@ class _ConnectedState extends State<ConnectedScreen>
                                 ],
                               ),
                               const SizedBox(height: 20),
-                              if (page == PageId.investigate)
+                              if (page == PageId.supplier)
+                                ...supplierPage()
+                              else if (page == PageId.investigate)
                                 ...investigations()
                               else if (page == PageId.sharing)
                                 ...sharing()

@@ -49,6 +49,7 @@ class DeliveryActivity {
             'published',
             'release',
             'export',
+            'supplier',
             'environment',
             'exit',
           }.contains(kind) ||

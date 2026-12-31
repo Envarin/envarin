@@ -1020,7 +1020,22 @@ Future<void> exerciseExchange(
     'config.read',
     'secret.read',
     'export',
+    'deployment.confirm',
   }, b.$3);
+  final deployGrant = await grant(b.$2);
+  final receipts = '/v1/sets/$set/handoffs/$prod/4/${deployGrant["id"]}';
+  await denied(
+    supplier.api.request('GET', receipts, relationship: supplier.relationship),
+    403,
+  );
+  await denied(
+    recipient.api.request(
+      'GET',
+      receipts.replaceFirst(prod, stage),
+      relationship: recipient.relationship,
+    ),
+    403,
+  );
   final temp = Directory.systemTemp.createTempSync();
   try {
     final file = File('${temp.path}/export.json');
@@ -1046,6 +1061,42 @@ Future<void> exerciseExchange(
     check(
       production!.events['export']!.format == 'json' &&
           production.events.length == 2,
+    );
+    final receipt = (await recipient.handoffs(b.$2, deployGrant)).single;
+    check(receipt.confirmed == null && receipt.format == 'json');
+    await denied(
+      recipient.api.request(
+        'POST',
+        '$receipts/${receipt.receipt}',
+        relationship: recipient.relationship,
+        data: {'signature': <String, dynamic>{}},
+      ),
+      403,
+    );
+    await recipient.confirmDeployment(b.$2, deployGrant, receipt);
+    await denied(recipient.confirmDeployment(b.$2, deployGrant, receipt), 409);
+    check(
+      (await recipient.handoffs(b.$2, deployGrant)).single.confirmed != null,
+    );
+    check(
+      (await owner.delivery(
+            project,
+            set,
+            prod,
+            4,
+          )).events['supplier']!.revision ==
+          4,
+    );
+    check(
+      (await index(deployGrant, prod))['revisions'].single['confirmed'] != null,
+    );
+    check(
+      !(await owner.delivery(
+        project,
+        set,
+        stage,
+        4,
+      )).events.containsKey('supplier'),
     );
     check(
       (await owner.delivery(project, set, stage, 4)).events['export'] == null,
@@ -1103,9 +1154,9 @@ Future<void> exerciseExchange(
       );
   Future<Json> pending(String pid) async =>
       (await owner.pendingProposals(set)).singleWhere((r) => r['id'] == pid);
-  Future<String> status(String pid) async => (await supplier.sentProposals(
-    writer,
-  )).singleWhere((r) => r['id'] == pid)['status'];
+  Future<Json> progress(String pid) async =>
+      (await supplier.sentProposals(writer)).singleWhere((r) => r['id'] == pid);
+  Future<String> status(String pid) async => (await progress(pid))['status'];
   Future<ProposalReview> inspect(String pid) async =>
       owner.inspectProposal(await current(), await pending(pid), outgoing);
   final rejected = await send('secret', 'unused');
@@ -1125,6 +1176,18 @@ Future<void> exerciseExchange(
   await denied(supplier.pendingProposals(set), 403);
   await denied(recipient.sentProposals(writer), 403);
   final applied = await owner.approveProposal(preview, '');
+  check((await progress(timeout))['published_revision'] == 5);
+  await denied(recipient.handoffs(b.$2, deployGrant), 403);
+  check((await recipient.handoffs(b.$2, await grant(b.$2))).isEmpty);
+  check(
+    (await owner.delivery(
+          project,
+          set,
+          prod,
+          5,
+        )).events['supplier']!.revision ==
+        4,
+  );
   check(
     applied['revision'] == 5 &&
         applied['distribution']['refreshed'] == 2 &&
@@ -1202,7 +1265,17 @@ Future<void> exerciseExchange(
     reviewer: reviewer,
     code: b.$3,
   );
+  check(
+    (await progress(pid))['approved'] == 0 &&
+        (await progress(pid))['required'] == 1,
+  );
   await recipient.decideChange(assigned, 'approve', reviewer: reviewer);
+  final voted = await progress(pid);
+  check(
+    voted['approved'] == 1 &&
+        voted['status'] == 'review' &&
+        voted['published_revision'] == null,
+  );
   check((await current())['revision'] == 5);
   final detail = await owner.inspectChange(
     project,
@@ -1211,7 +1284,8 @@ Future<void> exerciseExchange(
   final published = await owner.decideChange(detail, 'publish');
   check(
     published['distribution']['refreshed'] == 2 &&
-        await status(pid) == 'applied',
+        await status(pid) == 'applied' &&
+        (await progress(pid))['published_revision'] == 6,
   );
   check(
     (await writable())['revision'] == 6 && (await grant(a.$2))['revision'] == 4,

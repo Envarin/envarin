@@ -43,6 +43,10 @@ extension _Investigations on _ConnectedState {
           ),
       ];
     }
+    return sharedEnvironments();
+  }
+
+  List<Widget> sharedEnvironments({bool supplier = false}) {
     final active = rows.where(activeIncoming).toList()
       ..sort((a, b) => _route(a).compareTo(_route(b)));
     final matches = active
@@ -54,8 +58,10 @@ extension _Investigations on _ConnectedState {
         .toList();
     return [
       Heading(
-        'Shared environments',
-        'Acting as ${ws.membership!["name"]}. Open a set to search approved values or compare environments.',
+        supplier ? 'Supplier environments' : 'Shared environments',
+        supplier
+            ? 'Acting as ${ws.membership!["name"]}. Propose replacements, track decisions and report deployments.'
+            : 'Acting as ${ws.membership!["name"]}. Open a set to search approved values or compare environments.',
       ),
       const SizedBox(height: 16),
       TextField(
@@ -95,8 +101,18 @@ extension _Investigations on _ConnectedState {
                 style: small,
               ),
               trailing: const Icon(LucideIcons.chevronRight),
-              onTap: () => run(() => investigate(row)),
+              onTap: () =>
+                  run(() => supplier ? openSupplier(row) : investigate(row)),
             ),
+          ),
+        ),
+      if (!supplier && active.isNotEmpty)
+        Align(
+          alignment: Alignment.centerLeft,
+          child: action(
+            LucideIcons.truck,
+            'Supplier workflow',
+            () => run(() => load(PageId.supplier)),
           ),
         ),
       Align(
@@ -199,6 +215,7 @@ class DeliveryPanel extends StatelessWidget {
   Widget build(BuildContext context) {
     final events = activity?.events,
         approved = events?['published'],
+        supplier = events?['supplier'],
         exported = events?['export'];
     final unavailable = restricted
         ? 'Activity not shared'
@@ -257,8 +274,12 @@ class DeliveryPanel extends StatelessWidget {
       stage(
         LucideIcons.server,
         'Deployed',
-        'Unknown',
-        events == null
+        supplier == null
+            ? 'Unknown'
+            : 'Supplier reported r${supplier.revision}${supplier.revision < revision ? "  ·  Earlier" : ""}',
+        supplier != null
+            ? '${_stamp(supplier)}  ·  Runtime unverified'
+            : events == null
             ? unavailable
             : events.containsKey('environment')
             ? 'Check received · Result unverified here'

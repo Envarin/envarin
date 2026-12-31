@@ -252,6 +252,11 @@ class _PublicationCard extends StatelessWidget {
                   ),
                 ],
               ),
+              if (r.confirmed case final at?)
+                Text(
+                  'Supplier reported deployment  ·  ${_historyDate(at)}  ·  Runtime unverified',
+                  style: small,
+                ),
             ],
           ),
         ),

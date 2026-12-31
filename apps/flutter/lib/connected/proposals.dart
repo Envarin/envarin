@@ -86,7 +86,11 @@ extension _Proposals on _ConnectedState {
     if (!mounted || session == null) return;
     notice =
         'Proposal ${pid.substring(0, 8)} sent for owner review. The active revision is unchanged.';
-    if (page != PageId.investigate) await manage(row);
+    if (page == PageId.supplier) {
+      await refreshSupplier();
+    } else if (page != PageId.investigate) {
+      await manage(row);
+    }
   }
 
   Widget proposalHistory(Json row) => Column(

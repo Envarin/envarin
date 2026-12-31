@@ -19,6 +19,7 @@ part 'investigation_workspace.dart';
 part 'value_history_workspace.dart';
 part 'recovery_workspace.dart';
 part 'continuous_workspace.dart';
+part 'supplier_workspace.dart';
 part 'proposal_workspace.dart';
 part 'exchange_workspace.dart';
 part 'review_workspace.dart';

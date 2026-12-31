@@ -399,9 +399,10 @@ impl Account {
                         if operation["reveal"] == json!(reveal_entry.is_some()) => {}
                     Some(
                         "edit" | "new" | "governance" | "share" | "distribution" | "agent"
-                        | "owner_export" | "export" | "compare_shared" | "compare"
-                        | "revision_info" | "restore" | "reference_graph" | "reference_entries"
-                        | "reference" | "schema" | "schema_view" | "readiness",
+                        | "owner_export" | "export" | "confirm_deployment" | "compare_shared"
+                        | "compare" | "revision_info" | "restore" | "reference_graph"
+                        | "reference_entries" | "reference" | "schema" | "schema_view"
+                        | "readiness",
                     ) if reveal_entry.is_none() => {}
                     _ => return Err(Error::Denied),
                 }

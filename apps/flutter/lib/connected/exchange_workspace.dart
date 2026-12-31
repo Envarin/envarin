@@ -145,7 +145,13 @@ extension Exchange on ConnectedWorkspace {
     }
     if (keys != _keys) return false;
     try {
-      await _request('POST', 'sets/$set/exports/$version/$env/$format/$source');
+      final suffix = recipient != null && confirmableGrant(selection)
+          ? '/${id(selection["id"])}'
+          : '';
+      await _request(
+        'POST',
+        'sets/$set/exports/$version/$env/$format/$source$suffix',
+      );
       return true;
     } catch (_) {
       // A receipt failure cannot undo a successful local file handoff.
