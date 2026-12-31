@@ -25,13 +25,25 @@ python3 examples/lab/flutter_workspace.py --client ../envarin --macos
 
 The launcher builds the clients using a temporary environment file. It serves the web build on loopback and prints the URL, macOS app path and disposable account credentials in your private terminal. Omit `--macos` for web only. Keep the terminal open. Press Return to stop the services and discard the lab database. Device files you saved remain on disk. A subsequent launch starts a new realm and database.
 
-1. Choose **Continue with Keycloak** and sign in as `lab-owner`. Select **New organization**, choose different test passwords and save the encrypted device file. Reopen that file when prompted to finish registration.
-2. Create a project, environment and configuration set. Check the target before adding an entry. Base variables are inherited, while base secrets require explicit inheritance through the CLI. Editing in an environment writes an override. Deleting removes the entry across the set.
+1. Choose **Continue with Keycloak** and sign in as `lab-owner`. On the welcome screen choose **Create organization**. If you have other relationships, choose **New organization**. Set distinct device and relationship passwords and save the encrypted device file. Reopen that file when prompted to finish registration.
+2. Follow the [first project guide](#first-project-guide) or choose **Create manually**. Check the target before adding an entry. Base variables are inherited, while base secrets require explicit inheritance through the CLI. Editing in an environment writes an override. Deleting removes the entry across the set.
 3. Select **Relationships** to lock the device and switch identities. To reactivate a registered device, select the relationship and use the device password and saved file. Choose **Enroll** only for first registration. For a CLI member vault select `devices.json` and `device-LABEL.vault` together. Include `root.vault` and the relationship password for enrollment.
 4. **Members** lets owners invite a Keycloak subject or suspend a member. The recipient can accept from **Relationships**. A membership alone does not grant an owner’s project keys. **Devices** lists enrolled devices and permits revocation. Revocation does not erase existing copies.
 5. The local session ends on expiry, explicit exit or reload. The Keycloak browser session can remain active. Sign in again and reselect your device. Each selected relationship is tied to one access token.
 
 The connected UI manages owner-held sets. It signs encrypted changes locally, detects stale revisions and can submit changes that require approval. Use the CLI for additional device creation. A fresh device does not automatically acquire another device’s encrypted sets. Back up the encrypted file and both passwords separately before relying on an identity. Choose continuous coverage or prepare a snapshot kit while the original device is available.
+
+### First project guide
+
+Use the connected desktop or web app with the matching V27 server build. The guide starts after Keycloak authentication. A new customer needs a sign-in account. If an organization already invited you, use **Join** under **Relationships**. A personal identity is for direct invitations. Neither path creates an owner project.
+
+1. Store the encrypted device file and passwords separately. The device password unlocks the file for everyday use. Enrollment also needs the relationship password. Registration follows the saved-file check. If interrupted after registration, refresh **Relationships**, select the existing organization and enroll only if the device has never been enrolled.
+2. Open **Projects** as an owner with no previous projects. Enter a project name such as **Payments** and a set title such as **API**. Project and environment labels are routing metadata. The title stays inside the encrypted revision.
+3. Choose 1–12 environments. Test and Production are preselected. Use **Add** for custom labels. Base configuration is included separately. Choose which environment to open first. Removing the current choice requires a new selection.
+4. Choose **Review setup**, check the owner and target, then **Create project**. Back lets you edit. Leaving before creation discards the draft and keeps your registered organization and device. An active incoming share still takes you to Investigate on sign-in. Use **Projects** to return to setup.
+5. The client reopens revision 1 in the chosen environment. Add an entry or preview an import. Prepare recovery before sharing. Creating a project grants no recipient access, exports nothing and starts no deployment.
+
+If a connection drops during creation, refresh **Projects** before retrying. The server commits the complete project or rolls back. A second guided creation is refused even if the first project is archived. Use **New project** for additional projects.
 
 ### Owner dashboard
 

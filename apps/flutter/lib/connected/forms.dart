@@ -240,7 +240,7 @@ class _FieldsState extends State<_Fields> {
             children: [
               if (create) ...[
                 const Text(
-                  'Save a new encrypted file with separate relationship and device keys. Keep the file and both passwords safe. Use test data only.',
+                  'Your device password unlocks this file for daily use. The relationship password authorizes enrollment. Save both separately from the encrypted file. Use test data only.',
                   style: TextStyle(color: muted),
                 ),
                 input(

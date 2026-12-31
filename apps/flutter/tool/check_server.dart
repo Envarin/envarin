@@ -69,9 +69,34 @@ Future<void> main(List<String> args) async {
     check(
       (await ws.members()).single['subject'] == (await ws.who())['subject'],
     );
-    final project = await ws.createProject('Payments');
-    final env = await ws.createEnvironment(project, 'Staging');
-    final set = await ws.createSet(project, 'Shared');
+    final setup = FirstProjectPlan('Payments', 'Shared', [
+      'Staging',
+    ], 'Staging');
+    Future<dynamic> invalidSetup(List<String> labels) => ws.api.request(
+      'POST',
+      '/v1/sets/first-project/${ws.organization}',
+      relationship: ws.relationship,
+      data: {
+        'project': ws.device,
+        'set': ws.relationship,
+        'name': 'Rollback test',
+        'environments': labels,
+        'packet': <String, dynamic>{},
+      },
+    );
+    await denied(invalidSetup(['Test', 'test']), 400);
+    await denied(invalidSetup(['Test']), 400);
+    check((await ws.projects()).isEmpty);
+    final initial = await ws.firstProject(setup);
+    final project = initial.project,
+        env = initial.environments['Staging']!,
+        set = initial.set;
+    await denied(ws.firstProject(setup), 409);
+    check((await ws.projects()).single['name'] == 'Payments');
+    check(
+      ws.view(await ws.head(project, set, revision: 1), env)['title'] ==
+          'Shared',
+    );
     var head = await ws.head(project, set);
     final secret = phrase();
     await ws.edit(head, {
@@ -186,6 +211,22 @@ Future<void> exerciseSharing(
       'External',
       join: join['id'],
     );
+    await denied(
+      recipient.api.request(
+        'POST',
+        '/v1/sets/first-project/${partner.organization}',
+        relationship: recipient.relationship,
+        data: {
+          'project': recipient.device,
+          'set': recipient.relationship,
+          'name': 'Denied',
+          'environments': ['Test'],
+          'packet': <String, dynamic>{},
+        },
+      ),
+      403,
+    );
+    check((await partner.projects()).isEmpty);
     final invitation = await owner.inviteRecipient(
       project,
       env,

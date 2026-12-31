@@ -15,6 +15,7 @@ import 'package:envarin_crypto/lease_profile.dart';
 import 'auth.dart';
 
 part 'access.dart';
+part 'onboarding_workspace.dart';
 part 'investigation_workspace.dart';
 part 'value_history_workspace.dart';
 part 'recovery_workspace.dart';

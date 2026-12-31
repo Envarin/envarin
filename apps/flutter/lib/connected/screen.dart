@@ -26,6 +26,7 @@ part 'investigation.dart';
 part 'supplier.dart';
 part 'dashboard.dart';
 part 'notifications.dart';
+part 'onboarding.dart';
 part 'value_history.dart';
 part 'recovery.dart';
 part 'continuous.dart';
@@ -137,7 +138,7 @@ class _ConnectedState extends State<ConnectedScreen>
   String env = 'base', query = '', subject = '';
   String? problem, notice;
   List<Json> rows = [], invites = [], envs = [], sets = [];
-  bool busy = false;
+  bool busy = false, offerSetup = false;
   Timer? expiry, mask, agentTimer, shareExpiry;
   Json? roster, changeRules;
   ReviewQueue? accessQueue;
@@ -272,6 +273,7 @@ class _ConnectedState extends State<ConnectedScreen>
   }
 
   void clear() {
+    offerSetup = false;
     shareExpiry?.cancel();
     dashboard = null;
     activity = null;
@@ -425,6 +427,8 @@ class _ConnectedState extends State<ConnectedScreen>
           'Could not verify this review snapshot. Check the environment and refresh before signing.',
         473 =>
           'The decision receipt could not be matched. Check decision history before trying again.',
+        409 when page == PageId.projects =>
+          'Project setup changed. Refresh Projects to check what was created before trying again.',
         409 when page == PageId.notifications =>
           'This task or delivery route changed. Refresh Notifications to see current options.',
         409 when page == PageId.dashboard =>
@@ -519,6 +523,7 @@ class _ConnectedState extends State<ConnectedScreen>
       case PageId.projects:
         project = null;
         rows = await ws.projects();
+        offerSetup = rows.isEmpty && ws.membership?['owner'] == true;
       case PageId.supplier:
       case PageId.investigate:
       case PageId.sharing:
@@ -687,6 +692,7 @@ class _ConnectedState extends State<ConnectedScreen>
       ? 'Base configuration'
       : envs.firstWhere((e) => e['id'] == env)['name'];
   Future<void> register([Json? invite, bool personal = false]) async {
+    final client = ws;
     final data = await form(
       context,
       personal
@@ -700,7 +706,7 @@ class _ConnectedState extends State<ConnectedScreen>
           ? Task.create
           : Task.join,
     );
-    if (data == null || !mounted || session == null) return;
+    if (data == null || !mounted || session != client) return;
     final keys = await Account.open();
     late Json file;
     try {
@@ -708,8 +714,9 @@ class _ConnectedState extends State<ConnectedScreen>
     } finally {
       keys.close();
     }
-    if (!mounted || session == null || !await saveVault(file['bundle'])) return;
-    if (!mounted || session == null) return;
+    if (!mounted || session != client || !await saveVault(file['bundle']))
+      return;
+    if (!mounted || session != client) return;
     if (!await confirm(
       context,
       'Verify your saved file',
@@ -719,26 +726,54 @@ class _ConnectedState extends State<ConnectedScreen>
       return;
     final verified = await readVault();
     if (verified == null) return;
-    if (verified != file['bundle']) throw const FormatException();
-    final registered = await ws.register(
+    if (!mounted || session != client) return;
+    if (verified != file['bundle']) {
+      problem =
+          'The file does not match the one just saved. No relationship was registered. Start again and reopen the new file.';
+      return;
+    }
+    final registered = await client.register(
       data['name'],
       file['pin'],
       invitation: invite?['id'],
       personal: personal,
     );
+    if (!mounted || session != client) return;
     await load(PageId.identities);
+    if (!mounted || session != client) return;
     final member = rows.singleWhere(
       (r) => r['id'] == registered['membership'] && r['rootPin'] == file['pin'],
     );
-    await ws.select(
+    await client.select(
       member,
       verified,
       data['device'],
       rootPassword: data['root'],
     );
+    if (!mounted || session != client) return;
     await load(invite == null && !personal ? PageId.projects : PageId.sharing);
+    if (!mounted || session != client) return;
     unawaited(pollInbox());
     notice = 'Device enrolled. Keep your encrypted file for future sign-ins.';
+  }
+
+  Future<void> startRelationship() async {
+    final client = ws;
+    final incoming = await client.accessList();
+    if (!mounted || session != client) return;
+    if (incoming.any(activeIncoming)) {
+      clear();
+      page = PageId.investigate;
+      rows = incoming;
+    } else if (ws.membership!['owner'] == true) {
+      await load(PageId.dashboard);
+      if (mounted && session == client && dashboard?.projects.isEmpty == true)
+        await load(PageId.projects);
+    } else {
+      clear();
+      page = PageId.sharing;
+      rows = incoming;
+    }
   }
 
   Future<void> select(Json member) async {
@@ -1008,7 +1043,7 @@ class _ConnectedState extends State<ConnectedScreen>
                                   if (page == PageId.investigate &&
                                       selectedInvite != null)
                                     backToEnvironments(),
-                                  if (page == PageId.identities)
+                                  if (page == PageId.identities && !newCustomer)
                                     action(
                                       LucideIcons.plus,
                                       'New organization',
@@ -1019,9 +1054,11 @@ class _ConnectedState extends State<ConnectedScreen>
                                       ws.membership?['owner'] == true)
                                     action(
                                       LucideIcons.plus,
-                                      'New project',
+                                      offerSetup
+                                          ? 'Create manually'
+                                          : 'New project',
                                       () => run(() => create('project')),
-                                      primary: true,
+                                      primary: !offerSetup,
                                     ),
                                   if (page == PageId.members)
                                     action(
@@ -1047,7 +1084,9 @@ class _ConnectedState extends State<ConnectedScreen>
                                       () => run(enrollAgent),
                                       primary: true,
                                     ),
-                                  if (page == PageId.config && view != null)
+                                  if (page == PageId.config &&
+                                      view != null &&
+                                      !emptyFirstSet)
                                     action(
                                       LucideIcons.plus,
                                       'Add entry',
@@ -1214,10 +1253,13 @@ class _ConnectedState extends State<ConnectedScreen>
   );
   List<Widget> directory() => [
     if (page == PageId.identities) ...[
-      const Heading(
-        'Select a relationship',
-        'Each relationship uses its own keys and permissions. Use the shield beside an owner relationship to recover a project.',
-      ),
+      if (newCustomer)
+        welcome()
+      else
+        const Heading(
+          'Select a relationship',
+          'Each relationship uses its own keys and permissions. Use the shield beside an owner relationship to recover a project.',
+        ),
       const SizedBox(height: 16),
       SelectableText('Your subject ID  ·  $subject', style: small),
       const SizedBox(height: 10),
@@ -1267,7 +1309,18 @@ class _ConnectedState extends State<ConnectedScreen>
       ),
       const SizedBox(height: 12),
     ],
-    if (rows.isEmpty && invites.isEmpty && !busy && problem == null)
+    if (offerSetup && page == PageId.projects)
+      FirstProjectGuide(
+        ws.membership!['organization'],
+        key: ValueKey((ws.relationship, ws.device)),
+        onCreate: (plan) => run(() => startProject(plan)),
+      ),
+    if (!offerSetup &&
+        !newCustomer &&
+        rows.isEmpty &&
+        invites.isEmpty &&
+        !busy &&
+        problem == null)
       panel(
         Padding(
           padding: const EdgeInsets.all(26),
@@ -1374,7 +1427,13 @@ class _ConnectedState extends State<ConnectedScreen>
       ),
   ];
 
+  bool get emptyFirstSet =>
+      view != null &&
+      doc?['revision'] == 1 &&
+      (view!['entries'] as List).isEmpty;
+
   List<Widget> configuration() {
+    final initial = emptyFirstSet;
     final entries = (view?['entries'] as List? ?? [])
         .cast<Json>()
         .where((r) => r['name'].toString().toLowerCase().contains(query))
@@ -1387,6 +1446,7 @@ class _ConnectedState extends State<ConnectedScreen>
             : '${view!["title"]}  ·  Revision ${doc!["revision"]}  ·  $scope',
       ),
       const SizedBox(height: 18),
+      if (initial) ...[firstEntries(), const SizedBox(height: 18)],
       Wrap(
         spacing: 10,
         runSpacing: 10,
@@ -1417,7 +1477,7 @@ class _ConnectedState extends State<ConnectedScreen>
                   '${s["title"]}  ·  ${s["id"].substring(0, 8)}',
                 ),
             ], (v) => run(() => loadConfig(set: v))),
-          if (view != null)
+          if (view != null && !initial)
             action(LucideIcons.upload, 'Import file', () => run(importFile)),
           if (view != null && env != 'base')
             action(LucideIcons.download, 'Export file', () => run(exportFile)),
@@ -1444,7 +1504,7 @@ class _ConnectedState extends State<ConnectedScreen>
         deliveryPanel(),
         const SizedBox(height: 16),
       ],
-      if (view != null)
+      if (view != null && !initial)
         panel(
           Column(
             children: [

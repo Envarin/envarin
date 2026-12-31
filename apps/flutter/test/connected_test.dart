@@ -20,6 +20,124 @@ import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 
 void main() {
+  test(
+    'setup validates labels, reserved base, title size and exact initial selection',
+    () {
+      for (final invalid in <List<String>>[
+        [],
+        ['Base'],
+        ['BASE CONFIGURATION'],
+        ['Test', 'TEST'],
+        ['Test', ' Test'],
+        ['Test', 'Bad/name'],
+        [for (var i = 0; i < 13; i++) 'Target $i'],
+      ]) {
+        expect(
+          () => FirstProjectPlan(
+            'Product',
+            'App',
+            invalid,
+            invalid.firstOrNull ?? '',
+          ),
+          throwsFormatException,
+        );
+      }
+      expect(
+        () => FirstProjectPlan('Product', 'App', ['Stage'], 'Test'),
+        throwsFormatException,
+      );
+      expect(
+        () => FirstProjectPlan('Product', 'ü' * 65, ['Stage'], 'Stage'),
+        throwsFormatException,
+      );
+      final labels = ['Test', 'Lab'];
+      final plan = FirstProjectPlan(' Product ', ' App ', labels, 'Lab');
+      labels.clear();
+      expect(plan.environments, ['Test', 'Lab']);
+      expect(plan.title, 'App');
+      expect(plan.project, 'Product');
+    },
+  );
+
+  testWidgets('guided setup keeps changes local until final confirmation', (
+    tester,
+  ) async {
+    FirstProjectPlan? created;
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: theme(),
+        home: Scaffold(
+          body: ListView(
+            children: [
+              FirstProjectGuide('Example Team', onCreate: (p) => created = p),
+            ],
+          ),
+        ),
+      ),
+    );
+    Future<void> tap(String text) async {
+      final label = find.text(text).first;
+      await tester.ensureVisible(label);
+      await tester.pumpAndSettle();
+      await tester.tap(label);
+      await tester.pumpAndSettle();
+    }
+
+    await tester.enterText(find.byType(TextFormField).first, 'Store');
+    await tester.enterText(find.byType(TextFormField).at(1), 'Gateway');
+    await tester.enterText(find.byType(TextField).at(2), 'test');
+    await tap('Add');
+    expect(find.textContaining('already listed'), findsOneWidget);
+    await tester.enterText(find.byType(TextField).at(2), 'Lab');
+    await tap('Review setup');
+    expect(find.textContaining('clear its name'), findsOneWidget);
+    await tap('Add');
+    await tap('Staging');
+    await tap('Review setup');
+    expect(find.textContaining('Open Test first'), findsOneWidget);
+    expect(find.text('Gateway'), findsOneWidget);
+    expect(created, isNull);
+    await tap('Back');
+    await tap('Review setup');
+    await tap('Create project');
+    expect(created!.project, 'Store');
+    expect(created!.start, 'Test');
+    expect(created!.environments, ['Test', 'Staging', 'Production', 'Lab']);
+  });
+
+  testWidgets(
+    'narrow setup requires deliberate choice after removing the initial environment',
+    (tester) async {
+      await tester.binding.setSurfaceSize(const Size(360, 780));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: theme(),
+          home: Scaffold(
+            body: ListView(
+              padding: const EdgeInsets.all(16),
+              children: [
+                FirstProjectGuide(
+                  'Example Team',
+                  onCreate: (_) => fail('Unexpected submission'),
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+      await tester.enterText(find.byType(TextFormField).first, 'Store');
+      await tester.tap(find.widgetWithText(FilterChip, 'Test'));
+      await tester.pumpAndSettle();
+      await tester.ensureVisible(find.text('Review setup'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Review setup'));
+      await tester.pumpAndSettle();
+      expect(find.textContaining('Choose which environment'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    },
+  );
+
   testWidgets(
     'environment quorum excludes revoked approvals and flags a stale exercise',
     (tester) async {

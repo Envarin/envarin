@@ -1,22 +1,6 @@
 part of 'screen.dart';
 
 extension _Investigations on _ConnectedState {
-  Future<void> startRelationship() async {
-    final incoming = await ws.accessList();
-    if (!mounted || session == null) return;
-    if (incoming.any(activeIncoming)) {
-      clear();
-      page = PageId.investigate;
-      rows = incoming;
-    } else if (ws.membership!['owner'] == true) {
-      await load(PageId.dashboard);
-    } else {
-      clear();
-      page = PageId.sharing;
-      rows = incoming;
-    }
-  }
-
   List<Widget> investigations() {
     final selected = selectedInvite;
     if (receivedGrant != null) return sharing();
