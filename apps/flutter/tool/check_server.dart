@@ -103,6 +103,7 @@ Future<void> main(List<String> args) async {
     check(row['redacted'] == true && row['value'] == null);
     check(await ws.reveal(head, env, row['id']) == secret);
     await exerciseSharing(settings, ws, project, env, set, secret, phrase);
+    await ws.select(member, data['bundle'], password);
     await ws.edit(await ws.head(project, set, revision: 3), {
       'action': 'delete',
       'entry': row['id'],
@@ -349,10 +350,287 @@ Future<void> exerciseSharing(
       successor,
       phrase,
     );
+    final holder = await register(partner, 'Continuity Lab');
+    Future<Json> joinCustodian(
+      ConnectedWorkspace custodian,
+      String name,
+    ) async {
+      await partner.invite((await custodian.who())['subject']);
+      final invitation = (await custodian.invitations()).singleWhere(
+        (r) => r['display_name'] == 'Continuity Lab',
+      );
+      return register(custodian, name, join: invitation['id']);
+    }
+
+    await joinCustodian(owner, 'Custodian One');
+    final voter = await joinCustodian(recipient, 'Custodian Two');
+    await continuousCheck(partner, holder, owner, recipient, phrase, voter);
   } finally {
     partner.close();
     recipient.close();
   }
+}
+
+Future<void> continuousCheck(
+  ConnectedWorkspace ws,
+  Json holder,
+  ConnectedWorkspace first,
+  ConnectedWorkspace second,
+  String Function() phrase,
+  Json voter,
+) async {
+  final project = await ws.createProject('Protected');
+  Future<void> cli(Json user, {String? nonce, String? owner}) async {
+    final child = await Process.start(Platform.resolvedExecutable, [
+      'run',
+      'test/coverage_lab.dart',
+      Platform.environment['LAB_ISSUER']!,
+      ws.api.origin.toString(),
+    ], workingDirectory: '../cli');
+    child.stderr.listen(stderr.add);
+    final output = child.stdout
+        .transform(utf8.decoder)
+        .transform(const LineSplitter());
+    child.stdin.writeln(
+      jsonEncode({
+        'membership': user['member']['id'],
+        'password': user['password'],
+        'project': project,
+        'nonce': nonce,
+        'owner': owner,
+        'bundle': jsonDecode(user['file'])..remove('root'),
+      }),
+    );
+    await child.stdin.close();
+    await for (final url in output) {
+      stdout.writeln(url);
+    }
+    check(await child.exitCode == 0);
+  }
+
+  final prod = await ws.createEnvironment(project, 'Production');
+  final test = await ws.createEnvironment(project, 'Testing');
+  final set = await ws.createSet(project, 'Main');
+  final password = phrase(), root = holder['root'] as String;
+  final member = holder['member'] as Json;
+  Future<String> pin(ConnectedWorkspace actor) async =>
+      (await actor.devices()).singleWhere((d) => d['current'])['fingerprint'];
+  final a = await pin(first), b = await pin(second), owner = await pin(ws);
+  final plan = await ws.prepareCoverage(
+    project,
+    {
+      test: (required: 1, pins: [a]),
+      prod: (required: 2, pins: [a, b]),
+    },
+    holder['file'],
+    root,
+    password,
+  );
+  await ws.activateCoverage(plan);
+  await denied(ws.activateCoverage(plan), 412);
+  Future<Json> current() => ws.continuityStatus(project, member);
+  Future<Json> head() => ws.head(project, set);
+  final initial = (await current())['capsule']['transfer']['successor'];
+  final unprotected = await ws.distribution.local({
+    'action': 'save',
+    'project': project,
+    'environment': prod,
+    'version': 1,
+    'policy': (await ws.distribution.settings(project, prod))['rules'],
+  });
+  await denied(
+    ws.api.request(
+      'PUT',
+      '/v1/sets/distribution/$prod',
+      relationship: ws.relationship,
+      data: unprotected,
+    ),
+    412,
+  );
+  check((await ws.distribution.settings(project, prod))['version'] == 0);
+  check((await current())['capsule']['transfer']['successor'] == initial);
+  final secret = phrase();
+  await ws.edit(await head(), {
+    'action': 'add',
+    'kind': 'secret',
+    'name': 'COVERED',
+    'value': secret,
+    'environment': prod,
+  }, '');
+  check((await current())['capsule']['transfer']['successor'] != initial);
+  await cli(holder);
+  check(
+    (await ws.sets(project)).length == 2 &&
+        (await current())['schedule']['days'] == 7,
+  );
+  await denied(ws.scheduleExercises(project, 366), 400);
+  await denied(first.scheduleExercises(project, 7), 403);
+  final settings = await ws.distribution.settings(project, prod);
+  await ws.distribution.save(project, prod, settings);
+  check(!jsonEncode(await current()).contains(secret));
+  await denied(ws.createEnvironment(project, 'Uncovered'), 412);
+  Future<Json> assist(ConnectedWorkspace actor) async {
+    final request = (await actor.pendingRecovery()).singleWhere(
+      (r) => r['id'] == project,
+    );
+    await denied(actor.contribution(project, request, phrase()), 489);
+    final vote = await actor.contribution(project, request, owner);
+    await actor.submitContribution(project, vote);
+    return vote;
+  }
+
+  await ws.scheduleExercises(project, 30, startNow: true);
+  final scheduled = (await current())['challenge']['nonce'] as String;
+  await ws.scheduleExercises(project, 30, startNow: true);
+  check((await current())['challenge']['nonce'] == scheduled);
+  final vote = await assist(first);
+  await denied(first.submitContribution(project, vote), 412);
+  final status = QuorumStatus.from(await current());
+  check(
+    status[test]!.approved == 1 &&
+        status[prod]!.approved == 1 &&
+        status[prod]!.required == 2,
+  );
+  await denied(
+    ws.finishQuorum(member, plan.card, password, root, 'exercise'),
+    412,
+  );
+  await cli(voter, nonce: scheduled, owner: owner);
+  check(
+    await ws.finishQuorum(member, plan.card, password, root, 'exercise') ==
+        null,
+  );
+  check(
+    (await current())['exercise']['successor'] ==
+        (await current())['capsule']['transfer']['successor'],
+  );
+  check((await head())['revision'] == 2 && (await ws.devices()).length == 1);
+  final exercised = await current();
+  final receipt = exercised['exercise'] as Json;
+  check(
+    exercised['schedule']['due'] >
+        DateTime.now().millisecondsSinceEpoch ~/ 1000 + 29 * 86400,
+  );
+  final grant = await ws.api.request(
+    'POST',
+    '/v1/audit/$project/readers',
+    relationship: ws.relationship,
+    data: {
+      'client': 'lab-witness',
+      'subject': '00000000-0000-4000-8000-000000000008',
+    },
+  );
+  check(
+    (await ws.auditHistory(
+      project,
+    )).exerciseEvidence(receipt).contains('awaiting'),
+  );
+  stdout.writeln(
+    jsonEncode({
+      'project': project,
+      'head': grant['anchor'],
+      'exercise': scheduled,
+    }),
+  );
+  final response = jsonDecode(stdin.readLineSync()!);
+  final archive = await File(response['path']).readAsString();
+  final witnessed = ws.attachWitness(
+    await ws.auditHistory(project),
+    archive,
+    response['pin'],
+  );
+  check(
+    witnessed.exerciseEvidence(receipt).contains('independently witnessed'),
+  );
+  await denied(
+    Future.sync(() => witnessed.exerciseEvidence({...receipt, 'expires': '0'})),
+    471,
+  );
+  check(!archive.contains(secret) && !archive.contains('COVERED'));
+  await ws.scheduleExercises(project, 0);
+  check(((await current())['schedule'] as Json).isEmpty);
+  await ws.requestQuorum(project, member, 'replace');
+  await assist(first);
+  final extra = ws.protectedEnvironment('Integration');
+  final updated = await ws.prepareCoverage(
+    project,
+    {
+      test: (required: 1, pins: [a]),
+      prod: (required: 2, pins: [a, b]),
+      extra['id'] as String: (required: 1, pins: [a, b]),
+    },
+    holder['file'],
+    root,
+    password,
+    environment: extra,
+  );
+  await denied(ws.activateCoverage(updated), 412);
+  check((await ws.environments(project)).length == 2);
+  await assist(second);
+  await ws.activateCoverage(updated);
+  check((await ws.environments(project)).length == 3);
+  final changed = await current();
+  check(
+    changed['exercise']['successor'] !=
+        changed['capsule']['transfer']['successor'],
+  );
+  await ws.requestQuorum(project, member, 'exercise');
+  final obsolete = await assist(first);
+  await ws.distribution.save(
+    project,
+    prod,
+    await ws.distribution.settings(project, prod),
+  );
+  check(((await current())['challenge'] as Json).isEmpty);
+  await ws.revoke(ws.device!);
+  await ws.requestQuorum(project, member, 'restore');
+  await denied(first.submitContribution(project, obsolete), 403);
+  await denied(first.submitContribution(project, vote), 403);
+  await assist(first);
+  await assist(second);
+  await denied(
+    ws.finishQuorum(member, plan.card, password, root, 'restore'),
+    489,
+  );
+  final replacement = await ws.finishQuorum(
+    member,
+    updated.card,
+    password,
+    root,
+    'restore',
+  );
+  final approved = await ws.planRecovery(member, replacement!, password, root);
+  await ws.restoreProject(approved);
+  final restored = await head();
+  check(
+    restored['revision'] == 3 &&
+        await ws.reveal(
+              restored,
+              prod,
+              ws.view(restored, prod)['entries'].single['id'],
+            ) ==
+            secret,
+  );
+  await denied(ws.createSet(project, 'Missing cover'), 412);
+  check((await ws.sets(project)).length == 2);
+  final fresh = await ws.prepareCoverage(
+    project,
+    {
+      test: (required: 1, pins: [a]),
+      prod: (required: 2, pins: [a, b]),
+      extra['id'] as String: (required: 1, pins: [a]),
+    },
+    replacement.file,
+    root,
+    password,
+  );
+  await ws.activateCoverage(fresh);
+  await second.revoke(second.device!);
+  check(
+    QuorumStatus.from(await current())[prod]!.health == 'Insufficient quorum',
+  );
+  await denied(ws.createSet(project, 'Unavailable custodian'), 412);
+  check((await ws.sets(project)).length == 2);
 }
 
 Future<void> exerciseRecovery(

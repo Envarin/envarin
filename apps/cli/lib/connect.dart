@@ -7,6 +7,7 @@ import 'package:crypto/crypto.dart';
 import 'package:envarin_crypto/envarin_crypto.dart' show Json;
 import 'package:envarin_crypto/scenario.dart';
 import 'package:envarin_crypto/distribution.dart';
+import 'package:envarin_crypto/coverage.dart';
 
 import 'identity.dart';
 import 'federation.dart';

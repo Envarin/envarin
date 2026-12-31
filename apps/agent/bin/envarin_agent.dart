@@ -15,7 +15,7 @@ part 'rotation_commands.dart';
 part 'incident_commands.dart';
 
 const usage =
-    '''envarin-agent init DIR LABEL ISSUER API CLIENT SET ENV BINDING OWNER_PIN validate|refresh|redistribute|rotate REV ANCHOR MIN_APPROVALS MIN_INTERNAL [OWNER_ORG] [--witness ARCHIVE PIN MAX_AGE_SECONDS]
+    '''envarin-agent init DIR LABEL ISSUER API CLIENT SET ENV BINDING OWNER_PIN validate|refresh|redistribute|rotate REV ANCHOR MIN_APPROVALS MIN_INTERNAL [OWNER_ORG] [--witness|--recovery-witness ARCHIVE PIN MAX_AGE_SECONDS]
 envarin-agent once|watch DIR LABEL ISSUER API CLIENT SET ENV BINDING OWNER_PIN validate|refresh|redistribute
 envarin-agent once|watch|reconcile|recover DIR LABEL ISSUER API CLIENT SET ENV BINDING OWNER_PIN rotate POLICY_FILE
 envarin-agent attest DIR LABEL ISSUER API CLIENT SET ENV BINDING OWNER_PIN rotate POLICY_FILE BUILD_SHA RUN_ID-ATTEMPT
@@ -60,6 +60,8 @@ Future<Json> local(
                 'archive': File(args[args.length - 3]).absolute.path,
                 'pin': args[args.length - 2],
                 'max_age': int.parse(args.last),
+                if (args[args.length - 4] == '--recovery-witness')
+                  'require_recovery': true,
               },
           } else ...{
             'history': history,
@@ -258,7 +260,11 @@ Future<void> main(List<String> args) async {
               ).hasMatch(args[13]))) ||
       (emergency && (!rotation || !uuid.hasMatch(args.last))) ||
       ([16, 20].contains(args.length) && !uuid.hasMatch(args[15])) ||
-      (args.length >= 19 && args[args.length - 4] != '--witness') ||
+      (args.length >= 19 &&
+          !{
+            '--witness',
+            '--recovery-witness',
+          }.contains(args[args.length - 4])) ||
       ![
         'init',
         'once',

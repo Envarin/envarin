@@ -17,6 +17,8 @@ final class Account {
     'password': password,
     'root_password': rootPassword,
   });
+  Json continuity(Json request) =>
+      _call({'action': 'continuity', 'request': request});
   Json prepareRecovery(
     Json snapshot,
     String file,

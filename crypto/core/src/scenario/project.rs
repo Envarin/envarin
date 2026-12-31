@@ -5,12 +5,12 @@ mod configuration;
 #[cfg(unix)]
 pub(crate) use configuration::agent_request;
 pub use configuration::schema_diff;
-pub(super) use configuration::succession;
+pub(super) use configuration::{continuity, succession};
 
 const VERSION: &str = "envarin.poc/project-v1";
 type Scope = [String; 3];
 
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Contact {
     signing: PublicKeys,
@@ -49,6 +49,9 @@ struct Record {
 #[derive(Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 enum Request {
+    Continuity {
+        request: Value,
+    },
     Config {
         operation: Value,
     },
@@ -100,6 +103,7 @@ impl Holder {
         let request: Request = crate::wire::parse(input)?;
         use self::Request::*;
         let (record, expected, target) = match &request {
+            Continuity { request } => return configuration::for_holder(self, request.clone()),
             Config { operation } => return configuration::execute(operation, self, root),
             Seed { scope } => return self.create(scope.clone()),
             Review { record } => (record, None, true),

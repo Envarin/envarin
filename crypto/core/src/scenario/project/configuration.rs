@@ -1002,7 +1002,9 @@ impl Command {
     }
 }
 
+mod continuity;
 mod succession;
+pub(in crate::scenario) use continuity::{for_holder, run as continuity};
 pub(in crate::scenario) use succession::prepare as succession;
 
 #[cfg(test)]

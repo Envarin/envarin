@@ -94,7 +94,37 @@ impl Receipt {
 }
 
 #[cfg_attr(not(unix), allow(dead_code))]
+#[derive(Default, Serialize)]
+struct Recovery {
+    covered: bool,
+    exercised: bool,
+    last_exercise: Option<String>,
+    request: Option<String>,
+}
+impl Recovery {
+    fn record(&mut self, action: &str, target: &str) -> Result<()> {
+        match action {
+            "config-revision" | "recovery-consumed" | "recovery-covered" => {
+                self.covered = action == "recovery-covered";
+                self.exercised = false;
+                self.request = None;
+            }
+            "recovery-exercise-request" => self.request = Some(target.to_owned()),
+            "recovery-replace-request" | "recovery-restore-request" => self.request = None,
+            "recovery-exercised" => {
+                valid(self.covered && self.request.as_deref() == Some(target))?;
+                self.exercised = true;
+                self.last_exercise = self.request.take();
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+}
+
+#[cfg_attr(not(unix), allow(dead_code))]
 struct Scan {
+    recovery: Recovery,
     lifecycle: retention::History,
     revisions: BTreeMap<(String, u32), String>,
     head: Head,
@@ -113,6 +143,7 @@ fn replay(
     prefix: Option<&Head>,
     authority: Option<&str>,
 ) -> Result<Scan> {
+    let mut recovery = Recovery::default();
     let mut lifecycle = retention::History::default();
     let mut head = Head {
         height: 0,
@@ -199,6 +230,7 @@ fn replay(
             height: head.height + 1,
             root: hash.iter().map(|b| format!("{b:02x}")).collect(),
         };
+        recovery.record(action, target)?;
         lifecycle.record(&frame, &head)?;
         if let Some(old) = prefix
             && head.height == old.height
@@ -209,6 +241,7 @@ fn replay(
     valid(prefix.is_none_or(|old| old.height > 0 && head.height >= old.height))?;
     lifecycle.complete()?;
     Ok(Scan {
+        recovery,
         lifecycle,
         head,
         sets,
@@ -310,6 +343,7 @@ pub(super) fn witness(h: &project::Holder, dir: &Path, label: &str, input: &[u8]
     let observed = now()?;
     let mut previous = None;
     let mut rows = Vec::new();
+    let mut recovery = None;
     let init = op == "witness_init";
     if init {
         valid(pulse.is_none())?;
@@ -338,6 +372,7 @@ pub(super) fn witness(h: &project::Holder, dir: &Path, label: &str, input: &[u8]
         rows = load(&dir.join(format!(".feed-{nonce}")))?;
         let verified = replay(&project, &rows, Some(&old.body.head), authority.as_deref())?;
         valid(verified.head == head && verified.pulse == *nonce)?;
+        recovery = Some(verified.recovery);
     }
     let receipt = Receipt::issue(
         h,
@@ -353,7 +388,7 @@ pub(super) fn witness(h: &project::Holder, dir: &Path, label: &str, input: &[u8]
     )?;
     save(dir, &path, &receipt, &rows, !init)?;
     Ok(
-        json!({"status":if init {"initialized"}else{"witnessed"},"archive":name,
+        json!({"status":if init {"initialized"}else{"witnessed"},"archive":name,"recovery":recovery,
         "pin":pin,"head":receipt.body.head,"observed":observed,"receipt":fingerprint(&receipt)?}),
     )
 }
@@ -408,7 +443,7 @@ fn verify(args: &[String]) -> Result<Value> {
     let elapsed = age(&receipt)?;
     Ok(
         json!({"status":if elapsed>limit {"overdue"}else{"verified"},"head":history.head,
-        "verifiedSegment":args.get(6),"authorizedExpirations":history.lifecycle.expired,"segments":history.lifecycle.segments,
+        "recovery":history.recovery,"verifiedSegment":args.get(6),"authorizedExpirations":history.lifecycle.expired,"segments":history.lifecycle.segments,
         "coverage":if history.lifecycle.expired==0 {"full"} else {"commitments-only-for-expired"},
         "owner":receipt.body.authority,"ageSeconds":elapsed,"observed":receipt.body.observed,"receipt":fingerprint(&receipt)?}),
     )
@@ -443,6 +478,8 @@ pub(crate) struct Guard {
     archive: String,
     pin: String,
     max_age: u64,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    require_recovery: bool,
     #[serde(default)]
     previous: Option<Head>,
 }
@@ -468,6 +505,7 @@ impl Guard {
         let data = load(Path::new(&self.archive))?;
         let (receipt, view) = parse(&data, project, &self.pin)?;
         valid(age(&receipt)? <= self.max_age)?;
+        valid(!self.require_recovery || view.recovery.covered)?;
         if let Some(prefix) = &self.previous {
             let split = data
                 .iter()
@@ -520,6 +558,23 @@ mod tests {
         line.push(b'\n');
         Ok(line)
     }
+    #[test]
+    fn coverage_requires_a_new_event_after_each_publication() -> Result<()> {
+        let mut r = Recovery::default();
+        r.record("recovery-covered", PROJECT)?;
+        r.record("recovery-exercise-request", PULSE)?;
+        assert!(r.record("recovery-exercised", OTHER).is_err());
+        r.record("recovery-exercised", PULSE)?;
+        assert!(r.covered && r.exercised);
+        assert!(r.record("recovery-exercised", PULSE).is_err());
+        r.record("config-revision", OTHER)?;
+        assert!(!r.covered && !r.exercised);
+        r.record("recovery-covered", PROJECT)?;
+        assert!(r.covered && !r.exercised);
+        r.record("recovery-consumed", PROJECT)?;
+        assert!(!r.covered);
+        Ok(())
+    }
     struct Temp(std::path::PathBuf);
     impl Drop for Temp {
         fn drop(&mut self) {
@@ -561,6 +616,69 @@ mod tests {
                 fingerprint(&(signer.0.public(), signer.1.public()))?,
             ))
         };
+        let digest = encode([7u8; 32]);
+        let mut projection = bytes(&json!([
+            PROJECT,
+            "1",
+            "initial",
+            "1234567890123456",
+            "a".repeat(64),
+            "config-revision",
+            OTHER,
+            "-",
+            OTHER,
+            "1",
+            "initial",
+            digest,
+            "b".repeat(64),
+            "-"
+        ]))?;
+        projection.push(b'\n');
+        let parent = scan(PROJECT, &projection, None)?.head.root;
+        let mut missing = projection.clone();
+        missing.extend(row(2, &parent, PULSE)?);
+        let (archive, pin) = issue("missing", &missing, 0)?;
+        let mut guard = Guard {
+            archive,
+            pin,
+            max_age: 60,
+            previous: None,
+            require_recovery: true,
+        };
+        assert!(guard.confirm(PROJECT, OTHER, 1, &digest, false).is_err());
+        assert!(guard.previous.is_none());
+        guard.require_recovery = false;
+        guard.confirm(PROJECT, OTHER, 1, &digest, false)?;
+        projection.extend(bytes(&json!([
+            PROJECT,
+            "2",
+            parent,
+            "1234567890123457",
+            "a".repeat(64),
+            "recovery-covered",
+            PROJECT,
+            "-",
+            "-",
+            "0",
+            "-",
+            "-",
+            "b".repeat(64),
+            "-"
+        ]))?);
+        projection.push(b'\n');
+        let parent = scan(PROJECT, &projection, None)?.head.root;
+        projection.extend(row(3, &parent, PULSE)?);
+        let (archive, pin) = issue("covered", &projection, 0)?;
+        let mut guard = Guard {
+            archive,
+            pin,
+            max_age: 60,
+            previous: None,
+            require_recovery: true,
+        };
+        guard.confirm(PROJECT, OTHER, 1, &digest, false)?;
+        assert!(guard.confirm(PROJECT, OTHER, 1, "wrong", false).is_err());
+
         let (old, key) = issue("old", &first, 500)?;
         let (current, pin) = issue("new", &next, 0)?;
         let (different, second) = issue("different", &fork, 0)?;

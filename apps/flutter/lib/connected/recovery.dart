@@ -177,6 +177,24 @@ extension _Continuity on _ConnectedState {
   }
 
   Future<void> recoverProject(Json member) async {
+    final mode = await showDialog<String>(
+      context: context,
+      builder: (ctx) => SimpleDialog(
+        title: const Text('Recover a project'),
+        children: [
+          SimpleDialogOption(
+            onPressed: () => Navigator.pop(ctx, 'continuous'),
+            child: const Text('Continuous recovery • customer card'),
+          ),
+          SimpleDialogOption(
+            onPressed: () => Navigator.pop(ctx, 'kit'),
+            child: const Text('Snapshot • archive and parts'),
+          ),
+        ],
+      ),
+    );
+    if (mode == null || !mounted || session == null) return;
+    if (mode == 'continuous') return recoverContinuously(member);
     if (!await confirm(
       context,
       'Recover a project',
@@ -188,6 +206,15 @@ extension _Continuity on _ConnectedState {
     if (kit == null || !mounted || session == null) return;
     final data = await form(context, 'Unlock replacement', Task.recover);
     if (data == null || !mounted || session == null) return;
+    await transferProject(member, kit, data);
+  }
+
+  Future<void> transferProject(
+    Json member,
+    RecoveredDevice kit,
+    Json data, {
+    bool continuous = false,
+  }) async {
     if (!await saveVault(kit.file) || !mounted || session == null) return;
     if (!await confirm(
       context,
@@ -238,6 +265,9 @@ extension _Continuity on _ConnectedState {
     await load(PageId.config);
     notice =
         'Project recovered. Create a fresh kit, review policies and reauthorize recipients and integrations. ${result["retireDevice"] == true ? "Old device revoked." : "Review the previous device under Devices."}';
+    if (continuous)
+      notice =
+          'Recovered. Enable continuous recovery with a new card before the next change. Reauthorize recipients and integrations, and rotate exposed credentials.';
     final candidates = (result['previousRecipients'] as List).cast<String>();
     if (candidates.isEmpty) return;
     final previous = (await workspace.accessList())
@@ -292,7 +322,7 @@ extension _Continuity on _ConnectedState {
       );
       previous.remove(row);
       notice =
-          'Project recovered. Open Sharing to verify new invitations. Review integrations and create a new kit.';
+          'Project recovered. Open Sharing to verify new invitations. Review integrations and renew recovery coverage.';
     }
   }
 }

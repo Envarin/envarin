@@ -20,9 +20,33 @@ The launcher builds the clients using a temporary environment file. It serves th
 4. **Members** lets owners invite a Keycloak subject or suspend a member. The recipient can accept from **Relationships**. A membership alone does not grant an owner’s project keys. **Devices** lists enrolled devices and permits revocation. Revocation does not erase existing copies.
 5. The local session ends on expiry, explicit exit or reload. The Keycloak browser session can remain active. Sign in again and reselect your device. Each selected relationship is tied to one access token.
 
-The connected UI manages owner-held sets. It signs encrypted changes locally, detects stale revisions and can submit changes that require approval. Use the CLI for additional device creation. A fresh device does not automatically acquire another device’s encrypted sets. Back up the encrypted file and both passwords separately before relying on an identity. Prepare a recovery kit while the original device is still available.
+The connected UI manages owner-held sets. It signs encrypted changes locally, detects stale revisions and can submit changes that require approval. Use the CLI for additional device creation. A fresh device does not automatically acquire another device’s encrypted sets. Back up the encrypted file and both passwords separately before relying on an identity. Choose continuous coverage or prepare a snapshot kit while the original device is available.
 
-### Customer recovery and supplier replacement
+### Continuous customer recovery
+
+Use matching V25 builds and synthetic data. The project still needs its online database and the owner's active Keycloak relationship. Use the customer-controlled card for continuous recovery. A snapshot kit works only on an unprotected project at its recorded revision.
+
+1. Enroll at least one other person in the customer organization. On each custodian's selected relationship, find the current device under **Devices** and transmit its full fingerprint independently to the owner. Verify the person's identity and organization separately. A supplier relationship or another device belonging to the owner cannot serve as a custodian.
+2. As owner, create the environments and at least one set. In **Configuration → Continuous recovery → Set up coverage**, paste the verified fingerprints and choose a threshold for each environment. For example, testing may require one of two people and production two of three. A set contains all environments. **Every environment must reach quorum** for the project to move. The same person can serve on multiple rosters and counts once per roster. Use one device per person across the project.
+3. Choose a replacement password, enter the current relationship password and provide the current vault including its encrypted relationship key. Save and reopen the customer card before activation. It contains the encrypted relationship key and a separately encrypted receiver key. Keep it offline with independent copies. Store the two passwords separately. Keep the owner device fingerprint available to the custodians over an independent channel.
+4. Owner edits and new sets refresh coverage automatically from Flutter and the CLI. Flutter also refreshes coverage when saving distribution policy. A successful publication invalidates any in-flight request. It also makes the previous exercise historical. You do not need to redistribute the card after those changes. The server refuses updates without matching coverage. Retain the previous deployment if an update fails.
+5. Under **Continuous recovery**, request an exercise. Confirm the request ID, purpose and owner fingerprint independently with the custodians. Each custodian opens **Devices → Custodian requests**, selects the request, checks the details and enters the verified owner fingerprint. Reopen the owner panel to refresh counts. Complete within 15 minutes. A new request replaces the previous one.
+6. Select **Run exercise** and provide the card and both passwords. The engine reconstructs the standby in memory, checks signatures, opens every covered head and distribution policy and returns a signed receipt. It exports no vault, changes no access and enrolls no device. The owner panel shows whether the latest exercise covers today's revisions. Exercise after policy changes. Use **Schedule** to request a drill every 1–365 days. Start now is optional. Saving resets the interval. A missed window retries daily. Enter 0 to disable future requests. A schedule never replaces a live request or completes a drill on its own.
+7. For device loss, sign in, open the shield beside the owner relationship and choose **Continuous recovery**. Use the card to start a fresh live request. After approvals, reopen the same flow, unlock the card, save and reopen the replacement vault, and confirm the transfer. Reauthorize recipients and integrations, rotate exposed credentials and set up coverage again with a fresh card before writing. Retain the new vault even if interrupted.
+
+To change custodians or add an environment, use **Request policy change** and obtain the existing quorums. Then select **Configure replacement** or **Add environment**. Review all rules and save a new card. This approval authorizes the owner to choose the next policy. Verify the replacement immediately. Removing a device remains possible during an incident. An unavailable listed custodian pauses publication until the roster is replaced. Losing quorum can prevent recovery and policy changes permanently. Maintain spare independent custodians.
+
+**Scope and limits.** This experiment supports up to eight environments and five distinct custodian devices per project. The issuer and Keycloak subject identify a person. Separate accounts for one human require operational checks. A single device must hold all heads and environments. Coverage is bounded by the 375 KiB recovery package and 512 KiB combined request limits. Treat exercise participation and the recovery workstation as sensitive. Exercises use real encrypted material. An authorized client with sufficient contributions and the unlocked customer card is inside the trust boundary. The owner remains responsible for protecting the login, offline card and passwords. The service keeps the latest receipt. The project audit stream keeps commitments to coverage and recovery activity.
+
+#### Verify exercise evidence
+
+Run the [independent witness](../../protocol/audit-v1.md) on a separate customer device. After completing a drill, open the project audit view and use **Check witness** with a fresh archive and separately confirmed pin. Reopen **Continuous recovery**. A current exercise is marked independently witnessed only when its proof matches the committed event and the verified checkpoint includes that event. A later publication needs its own exercise. Reattach the archive after switching sessions. Retain external checkpoints separately. A witness observes the service's reported history. It cannot verify the contents of encrypted configuration.
+
+#### Use the CLI
+
+Select the enrolled device that holds the sets. After Flutter setup, ordinary owner publications such as `set-new`, `entry` and `rekey` use the same Rust engine and encrypted snapshot as Flutter. Governed changes carry proposed coverage until publication. Use `recovery-schedule PROJECT DAYS [now]` as owner. Custodians can run `recovery-pending` and then `recovery-approve PROJECT NONCE exercise|restore|replace OWNER_PIN`. Verify the purpose, nonce and full owner fingerprint independently first. A restore allows device replacement. A policy replacement allows changing every threshold and custodian. Keep initial setup, card handling and final recovery on the owner client.
+
+### Snapshot recovery and supplier replacement
 
 Use matching client and server builds. This Community experiment is for synthetic configurations. The online project, its revision history and the owner's active Keycloak relationship must survive. Database restoration is a separate step. No supplier, original device file or original device password is needed at recovery time.
 
@@ -38,7 +62,7 @@ Use matching client and server builds. This Community experiment is for syntheti
 
 ### Import, compare and export a service
 
-Use matching builds and server schema V23. For a first rehearsal use two environments in one set and the same recipient relationship and device for both.
+Use matching builds and server schema V25. For a first rehearsal use two environments in one set and the same recipient relationship and device for both.
 
 1. In **Configuration**, select the destination set and scope. Choose **Import file**. Literal .env accepts UTF-8 assignments, comments on their own lines, quoted multiline values and empty strings. Use Docker mode for literal quotes, spaces or interpolation syntax. No shell is executed. Resolve duplicates before importing. The input limit is 48 KiB and 256 entries. The resulting document and each sealed view must also fit their packet budgets.
 2. Check the names and empty markers locally. New entries start as secrets. Select **Variable** only for ordinary data. Existing entries keep their classification and require an explicit checkbox to replace. Referenced inputs are skipped. Unlisted entries stay in place. Review the affected sets and submit one change through the usual approval policy. A Base change can affect several environments.
@@ -80,7 +104,7 @@ Labels are unverified display metadata visible to the service. They are never us
 
 ### Review and publish governed changes
 
-Use matching client and server builds. This workflow is available in the connected web and desktop apps. Use the current V23 schema. Use synthetic data and separate browser profiles for owner and reviewer.
+Use matching client and server builds. This workflow is available in the connected web and desktop apps. Use the current V25 schema. Use synthetic data and separate browser profiles for owner and reviewer.
 
 1. As owner, open a project, choose **Changes**, select a set and choose a policy environment. The pending list and history cover the set across all environments. The environment selector controls which publication rules and reviewers you manage.
 2. Expand **Publication rules** and choose **Add reviewer**. Select a provisioned recipient and confirm the independent device code. Review authority alone does not grant configuration access. The recipient will see commit messages. Keep keys, values and sensitive operational details out of them.
@@ -94,7 +118,7 @@ See the [change control protocol](../../protocol/change-control.md) for signing,
 
 ### Compare revisions and roll back a set
 
-Use **History** on the connected owner device. Open a project and select the set to inspect. Deploy matching client and server builds. Use the current V23 schema.
+Use **History** on the connected owner device. Open a project and select the set to inspect. Deploy matching client and server builds. Use the current V25 schema.
 
 1. Choose a revision and environment on each side under **Compare configurations**. Compare two environments at the same revision, two versions of one environment or any combination in this set. **Swap sides** reverses the direction. Turn off **Differences only** to show matching entries.
 2. The local Rust engine compares effective entries by name and returns change labels and origin information. Both configuration and secret values remain hidden in this view. A rename appears as removal and addition. **Source changed** means the value matches but the origin, entry identity or reference revision changed. Set-wide flags cover changes to entries, links, defaults, schemas, Agent assignments and the title, even when the selected environments look identical.
@@ -157,7 +181,7 @@ Choose a concrete environment under **Configuration → Sharing policy**. Use **
 
 An owner can opt into [unattended redistribution](../../protocol/agent-v1.md#unattended-grant-redistribution) for an individual share. First enroll a dedicated [redistribution Agent](#manage-customer-operated-agents). In **Manage shares**, select the intended Agent by client and binding ID when sharing. Pinning disables delegation. Selecting no Agent uses owner delivery. After a policy change or a new secret review, select the binding again to resume Agent delivery.
 
-Publishing from the updated CLI or connected workspace triggers delivery on the owner device after publication. A failed delivery leaves that grant stale. Use **Retry delivery** after one missed revision or explicitly review and refresh a longer gap. Pre-upgrade grants remain manual until explicitly replaced. Use the matching server with migrations through V23. See the [distribution protocol](../../protocol/configuration-v1.md#managed-distribution).
+Publishing from the updated CLI or connected workspace triggers delivery on the owner device after publication. A failed delivery leaves that grant stale. Use **Retry delivery** after one missed revision or explicitly review and refresh a longer gap. Pre-upgrade grants remain manual until explicitly replaced. Use the matching server with migrations through V25. See the [distribution protocol](../../protocol/configuration-v1.md#managed-distribution).
 
 ### Manage customer-operated Agents
 
@@ -209,7 +233,7 @@ Save the new encrypted workload profile. Publish a new release for each affected
 
 #### Manage customer verifiers and monitor trust
 
-Use the matching V23 server and API grants. Open **Workload identities → Trust monitor** on the owner device. Choose the environment that administers the policy. **Needs attention** includes targets awaiting a proof, past their deadline, suspended or reporting a denial. It also includes independent verifiers with missing, stale or expiring certificate data.
+Use the matching V25 server and API grants. Open **Workload identities → Trust monitor** on the owner device. Choose the environment that administers the policy. **Needs attention** includes targets awaiting a proof, past their deadline, suspended or reporting a denial. It also includes independent verifiers with missing, stale or expiring certificate data.
 
 1. Complete [customer enrollment](../../integrations/protection/VERIFICATION.md) locally. Use **Remote attestation** to pin the verifier signing key and approved static PCRs 0–15. Changing this signer uses the same replacement workflow as changing the device. Confirm both new device keys and the new verifier fingerprint.
 2. Select **Configure verifier** on a confirmed, active policy. Verify the baseline ID and owner contact pin through an independent channel. Enter distinct SHA-256 fingerprints of the two TLS leaf certificates, the listener address and the verifier name from its certificate. Review the paths and peer pins. The app produces public profiles for an ordinary baseline. Use the [controlled update procedure](../../integrations/protection/ROLLOUT.md) for staged baselines.
@@ -221,7 +245,7 @@ Use the matching V23 server and API grants. Open **Workload identities → Trust
 
 ### Monitor and manage secret rotation
 
-Use matching web or desktop, server and Agent builds with schema V23. On the owner device open **Secret rotation** and choose a set and environment. Agent reports refresh every 30 seconds. Stored credentials require an explicit status check.
+Use matching web or desktop, server and Agent builds with schema V25. On the owner device open **Secret rotation** and choose a set and environment. Agent reports refresh every 30 seconds. Stored credentials require an explicit status check.
 
 #### Secrets stored in Envarin
 

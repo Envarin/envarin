@@ -52,6 +52,8 @@ The first accepted job must match REV and ANCHOR. Initialization refuses to repl
 
 To require an independent view of each revision, append `--witness ARCHIVE PIN MAX_AGE_SECONDS` at initialization. Follow the [witness setup](audit-v1.md) and supply a trusted, read-only archive path and separately verified witness pin. The requirement persists across restarts.
 
+For protected projects, choose `--recovery-witness ARCHIVE PIN MAX_AGE_SECONDS` at initialization. This also requires a witnessed coverage event after the latest configuration revision across the project. Consumption during live recovery stops the check until the owner reactivates coverage. This check is applied when verifying a job, including history catch-up. A later publication can make a previously fresh archive stale. Allow the independent witness to catch up before retrying. The Agent never holds the customer card or acts as a custodian.
+
 ## Check once or poll
 
 Use a trusted Keycloak realm issuer and API origin. The lab permits loopback HTTP. Enter the Agent device password and then the Agent's client secret at the hidden prompts or on two separate lines via private stdin. Keep both out of arguments and logs.

@@ -112,8 +112,46 @@ extension Configuration on Administration {
       );
     }
 
+    Future<Json?> cover(
+      String project, {
+      Json updates = const {},
+      Json? policy,
+    }) async {
+      final plan = await api('GET', 'continuity/$project/plan') as Json;
+      if (plan.isEmpty) return null;
+      final scope = plan['policy'] as Json;
+      if (scope['project'] != project || scope['membership'] != _identity)
+        throw ApiError(403);
+      final snapshot = await coverageSnapshot(
+        api,
+        project,
+        _identity!,
+        scope['device'],
+        updates: updates,
+        policy: policy,
+      );
+      return _vault(
+        _directory!,
+        _label!,
+        'project',
+        commandPassword ?? prompt('Device password: '),
+        'continuity',
+        {
+          'request': {'op': 'cover', 'snapshot': snapshot, 'plan': plan},
+        },
+      );
+    }
+
     final distribution = Distribution(
-      api,
+      (method, path, [data]) async {
+        if (method == 'PUT' &&
+            path.startsWith('sets/distribution/') &&
+            data != null) {
+          final coverage = await cover(data['context'][0], policy: data);
+          if (coverage != null) data = {'payload': data, 'coverage': coverage};
+        }
+        return api(method, path, data);
+      },
       (request) => local('distribution', {'request': request}, commandPassword),
     );
     Future<Json> head(
@@ -156,6 +194,8 @@ extension Configuration on Administration {
     Future<dynamic> submit(String path, Json head, Json batch) async {
       // Validation diagnostics must never be submitted as a change.
       if (batch['status'] == 'blocked') return batch;
+      final coverage = await cover(head['project'], updates: batch['updates']);
+      if (coverage != null) batch = {...batch, 'coverage': coverage};
       try {
         return await distribution.published(
           await api('PUT', path, batch) as Json,
@@ -1018,7 +1058,12 @@ extension Configuration on Administration {
           'set': set,
           'title': prompt('Set title: '),
         });
-        return api('POST', 'sets/projects/$project/$set', packet);
+        final coverage = await cover(project, updates: {set: packet});
+        return api(
+          'POST',
+          'sets/projects/$project/$set',
+          coverage == null ? packet : {'payload': packet, 'coverage': coverage},
+        );
       case ['sets', final project]:
         return api('GET', 'sets/projects/$project');
       case ['history', final set]:

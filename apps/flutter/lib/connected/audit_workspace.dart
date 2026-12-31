@@ -9,6 +9,35 @@ class AuditSnapshot {
   final String _frames;
   AuditSnapshot._(this.project, this.readers, this.report, this._frames);
 
+  /// Match the exact public standby proof to the permanent audit row.
+  /// The actor field commits PostgreSQL's JSONB tuple in audit_feed.
+  String exerciseEvidence(Json receipt) {
+    final nonce = id(receipt['nonce']);
+    String digest(String text) => sha256.convert(utf8.encode(text)).toString();
+    final proof = receipt['proof'] as Json;
+    final hash = digest(
+      [
+        'envarin.poc/exercise-evidence-v1',
+        project,
+        nonce,
+        receipt['successor'],
+        receipt['expires'],
+        proof['ed25519'],
+        proof['ml_dsa_65'],
+      ].join('|'),
+    );
+    final commitment = digest('["$project", "$project", "$hash", null, null]');
+    final rows = events.where(
+      (e) => e.action == 'recovery-exercised' && e.target == nonce,
+    );
+    if (rows.isEmpty) return 'No matching exercise in this history';
+    if (rows.length != 1 || rows.single.fields[4] != commitment)
+      throw const Failure(471);
+    return rows.single.number <= (witness?['height'] ?? 0)
+        ? 'Exercise independently witnessed'
+        : 'Exercise recorded · awaiting witness';
+  }
+
   Json get head => report['head'];
   Json? get witness => report['witness'];
   late final events = const LineSplitter()

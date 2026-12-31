@@ -173,6 +173,9 @@ pub(crate) struct Account(Option<(project::Holder, PublicKeys)>, Vec<u8>);
 #[derive(Deserialize)]
 #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
 enum Action {
+    Continuity {
+        request: Value,
+    },
     PrepareRecovery {
         root: Box<Locked>,
         root_password: String,
@@ -212,7 +215,7 @@ enum Action {
     },
 }
 
-fn root_scope() -> impl Serialize {
+pub(super) fn root_scope() -> impl Serialize {
     (FORMAT, PROFILE, Role::Member, "root")
 }
 fn device_scope(pin: &str, label: &str) -> impl Serialize {
@@ -222,6 +225,7 @@ fn device_scope(pin: &str, label: &str) -> impl Serialize {
 impl Account {
     pub(crate) fn call(&mut self, input: Value) -> Result<Value> {
         match serde_json::from_value(input).map_err(|_| Error::Invalid)? {
+            Action::Continuity { request } => project::continuity(self.0.as_ref(), request),
             Action::PrepareRecovery {
                 root,
                 root_password,
@@ -424,16 +428,26 @@ fn member_bundle(
     root: &Locked,
     password: &[u8],
 ) -> Result<(project::Holder, String)> {
+    seeded_bundle(key, root, password, &random::<96>()?[..])
+}
+pub(super) fn seeded_bundle(
+    key: &DualAuthor,
+    root: &Locked,
+    password: &[u8],
+    seeds: &[u8],
+) -> Result<(project::Holder, String)> {
+    if seeds.len() != 96 {
+        return Err(Error::Denied);
+    }
     let pin = fingerprint(&key.public())?;
     let label = "flutter";
-    let seeds = random::<96>()?;
     let entry = Entry {
         signing: DualAuthor::from_seeds(&seeds[..64])?.public(),
         encryption: Device::from_seed(&seeds[64..])?.public(),
         added: 2,
         revoked: None,
     };
-    let device = Locked::encrypt(password, &device_scope(&pin, label), seeds.as_slice())?;
+    let device = Locked::encrypt(password, &device_scope(&pin, label), seeds)?;
     let body = DirectoryState {
         role: Role::Member,
         root: key.public(),

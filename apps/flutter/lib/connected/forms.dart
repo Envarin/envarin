@@ -131,6 +131,7 @@ enum Task {
   personal,
   unlock,
   prepareKit,
+  exercise,
   recover,
   entry,
   delete,
@@ -249,9 +250,13 @@ class _FieldsState extends State<_Fields> {
                       : 'Your display name',
                 ),
               ],
-              if (task == Task.prepareKit || task == Task.recover) ...[
+              if (task == Task.prepareKit ||
+                  task == Task.recover ||
+                  task == Task.exercise) ...[
                 Text(
-                  task == Task.prepareKit
+                  task == Task.exercise
+                      ? 'Verify the latest recovery material locally. Only a signed receipt leaves this device. No device will be enrolled.'
+                      : task == Task.prepareKit
                       ? 'Choose a new password for the replacement device. Store it separately from the kit. Select your current vault with its relationship key next.'
                       : 'Enter the replacement password from kit creation and your existing relationship password. The new device will be enrolled for verification before you confirm the project transfer.',
                 ),
@@ -414,6 +419,8 @@ class _FieldsState extends State<_Fields> {
           child: Text(
             create
                 ? 'Save device file'
+                : task == Task.exercise
+                ? 'Run exercise'
                 : task == Task.recover
                 ? 'Verify replacement'
                 : task == Task.unlock || task == Task.prepareKit

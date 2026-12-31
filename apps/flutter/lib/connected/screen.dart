@@ -23,6 +23,7 @@ import 'export_native.dart'
 
 part 'sharing.dart';
 part 'recovery.dart';
+part 'continuous.dart';
 part 'proposals.dart';
 part 'exchange.dart';
 part 'policy.dart';
@@ -319,6 +320,10 @@ class _ConnectedState extends State<ConnectedScreen>
         page = PageId.identities;
       }
       problem = switch (status) {
+        412 =>
+          'Recovery requirements were not met. Check coverage, eligible custodian devices and the active request. After a restore, enable coverage again before writing.',
+        413 =>
+          'The protected update exceeds the transfer limit. Keep the existing configuration and reduce the update size.',
         484 =>
           'This kit does not cover the current project. Check the owner device and recreate the kit after changes.',
         489 =>
@@ -1140,6 +1145,15 @@ class _ConnectedState extends State<ConnectedScreen>
     ],
     if (page == PageId.devices) ...[
       ...identityDetails(),
+      if (ws.membership?['organizationId'] != '')
+        Align(
+          alignment: Alignment.centerLeft,
+          child: action(
+            LucideIcons.shieldCheck,
+            'Custodian requests',
+            () => run(custodianInbox),
+          ),
+        ),
       Align(
         alignment: Alignment.centerLeft,
         child: action(
@@ -1290,6 +1304,12 @@ class _ConnectedState extends State<ConnectedScreen>
               LucideIcons.slidersHorizontal,
               'Sharing policy',
               () => run(() => policy()),
+            ),
+          if (view != null && ws.membership?['owner'] == true)
+            action(
+              LucideIcons.shieldCheck,
+              'Continuous recovery',
+              () => run(coveragePanel),
             ),
           if (sets.isNotEmpty)
             chooser('Set', doc?['set'], [

@@ -20,6 +20,66 @@ import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 
 void main() {
+  testWidgets(
+    'environment quorum excludes revoked approvals and flags a stale exercise',
+    (tester) async {
+      final state = <String, dynamic>{
+        'capsule': {
+          'transfer': {
+            'previous': 'owner',
+            'successor': 'new',
+            'updates': {'one': {}, 'two': {}},
+          },
+          'plan': {
+            'policy': {
+              'rules': {
+                'dev': [
+                  1,
+                  ['a', 'b'],
+                ],
+                'prod': [
+                  2,
+                  ['a', 'b'],
+                ],
+              },
+            },
+          },
+        },
+        'eligible': ['a'],
+        'schedule': {'days': 30, 'due': 1},
+        'exercise': {'successor': 'old', 'at': '2026-01-01'},
+        'challenge': {
+          'nonce': 'request',
+          'kind': 'exercise',
+          'expires': '4000000000',
+          'votes': {'a': {}, 'b': {}},
+        },
+      };
+      final health = QuorumStatus.from(state);
+      expect(health['prod']!.approved, 1);
+      expect(health['dev']!.health, 'At risk');
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: SingleChildScrollView(
+              child: RecoveryStatusPanel(state, const {
+                'dev': 'Test',
+                'prod': 'Production',
+              }),
+            ),
+          ),
+        ),
+      );
+      expect(find.textContaining('Insufficient quorum'), findsOneWidget);
+      expect(find.textContaining('Every 30 days'), findsOneWidget);
+      expect(find.textContaining('Due since'), findsOneWidget);
+      expect(find.textContaining('Coverage changed'), findsOneWidget);
+      expect(find.textContaining('2 sets covered'), findsOneWidget);
+      state['challenge']['expires'] = '1';
+      expect(QuorumStatus.from(state)['prod']!.approved, 0);
+    },
+  );
+
   const supplier = {
     'project': 'API',
     'environment': 'Production',
@@ -3329,6 +3389,91 @@ void main() {
     expect(delegates(replacement, recovered)['agents'], isEmpty);
     expect(() => delegates(reopened, recovered), throwsStateError);
     expect(() => delegates(replacement, bound), throwsStateError);
+    {
+      final credential = successor['proof'];
+      final custodian = successor['fingerprint'] as String;
+      final snapshot = {
+        'membership': relation,
+        'project': project,
+        'device': subject,
+        'heads': [bound],
+        'policies': {relation: null},
+      };
+      final initial = reopened.continuity({
+        'op': 'setup',
+        'snapshot': snapshot,
+        'password': recoveryPassword,
+        'relationship': root,
+        'root': fields['root'],
+        'rules': {
+          relation: [
+            1,
+            [custodian],
+          ],
+        },
+        'members': {
+          custodian: {
+            'signing': credential['signing'],
+            'encryption': credential['encryption'],
+          },
+        },
+      });
+      final updated = reopened.continuity({
+        'op': 'cover',
+        'snapshot': snapshot,
+        'plan': initial['capsule']['plan'],
+      });
+      expect(
+        updated['transfer']['successor'],
+        isNot(initial['capsule']['transfer']['successor']),
+      );
+      final request = {
+        'kind': 'exercise',
+        'nonce': set,
+        'expires': (DateTime.now().millisecondsSinceEpoch ~/ 1000 + 600)
+            .toString(),
+        'votes': {},
+      };
+      final contribution = replacement.continuity({
+        'op': 'vote',
+        'capsule': updated,
+        'challenge': request,
+        'expected': proof['fingerprint'],
+      });
+      final complete = {
+        ...request,
+        'votes': {custodian: contribution},
+      };
+      Json exercise(Json challenge) => replacement.continuity({
+        'op': 'finish',
+        'challenge': challenge,
+        'capsule': updated,
+        'card': initial['card'],
+        'password': recoveryPassword,
+        'relationship': root,
+      });
+      expect(() => exercise(request), throwsStateError);
+      expect(
+        () => exercise({...complete, 'kind': 'restore'}),
+        throwsStateError,
+      );
+      expect(() => exercise({...complete, 'expires': '1'}), throwsStateError);
+      final receipt = exercise(complete);
+      expect(receipt.keys, unorderedEquals(['proof', 'pin']));
+      final evidence = {
+        'successor': updated['transfer']['successor'],
+        'nonce': set,
+        'expires': request['expires'],
+        'proof': receipt['proof'],
+      };
+      Json inspect(Json record) => reopened.continuity({
+        'op': 'inspect',
+        'capsule': updated,
+        'exercise': record,
+      });
+      expect(inspect(evidence)['plan'], initial['card']['plan']);
+      expect(() => inspect({...evidence, 'nonce': project}), throwsStateError);
+    }
     Json governance(Json operation) =>
         reopened.config({'type': 'governance', 'request': operation});
     final control = governance({

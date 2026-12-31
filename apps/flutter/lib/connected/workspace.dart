@@ -4,6 +4,7 @@ import 'dart:convert';
 import 'package:crypto/crypto.dart';
 import 'package:envarin_crypto/rotation_manifest.dart';
 import 'package:envarin_crypto/distribution.dart';
+import 'package:envarin_crypto/coverage.dart';
 import 'package:envarin_crypto/account.dart';
 import 'package:envarin_crypto/owner_rotation.dart';
 import 'package:envarin_crypto/rotation_channel.dart';
@@ -14,6 +15,7 @@ import 'auth.dart';
 
 part 'access.dart';
 part 'recovery_workspace.dart';
+part 'continuous_workspace.dart';
 part 'proposal_workspace.dart';
 part 'exchange_workspace.dart';
 part 'review_workspace.dart';
@@ -161,9 +163,15 @@ class ConnectedWorkspace {
   Distribution get distribution {
     final keys = _keys!;
     final selected = relationship;
-    return Distribution((method, path, [data]) {
+    return Distribution((method, path, [data]) async {
       if (_keys != keys || membership?['id'] != selected)
         throw const Failure(403);
+      if (method == 'PUT' &&
+          path.startsWith('sets/distribution/') &&
+          data != null) {
+        final capsule = await _cover(id(data['context'][0]), policy: data);
+        if (capsule != null) data = {'payload': data, 'coverage': capsule};
+      }
       return _request(method, path, data);
     }, (request) => _signLocal(keys, request));
   }
@@ -223,10 +231,11 @@ class ConnectedWorkspace {
       'set': set,
       'title': title,
     });
+    final coverage = await _cover(project, updates: {set: packet});
     final result = await _request(
       'POST',
       'sets/projects/$project/$set',
-      packet,
+      coverage == null ? packet : {'payload': packet, 'coverage': coverage},
     );
     if (result['set'] != set || result['revision'] != 1)
       throw const Failure(409);
@@ -276,6 +285,8 @@ class ConnectedWorkspace {
         batch['signature'] == null)
       throw const Failure(422);
     final delivery = distribution;
+    final coverage = await _cover(project, updates: batch['updates']);
+    if (coverage != null) batch = {...batch, 'coverage': coverage};
     final path = proposalId == null
         ? 'sets/$set'
         : 'sets/$set/proposals/${id(proposalId)}';

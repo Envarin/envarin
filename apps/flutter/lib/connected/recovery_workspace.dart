@@ -46,25 +46,12 @@ extension CustomerRecovery on ConnectedWorkspace {
     int count,
   ) async {
     final account = _keys!;
-    final heads = <Json>[];
-    for (final item in await sets(project)) {
-      heads.add(await head(project, id(item['id']), revision: item['head']));
-    }
-    final policies = <String, Json?>{};
-    for (final item in await environments(project)) {
-      final env = id(item['id']);
-      final policy = await _request('GET', 'sets/distribution/$env') as Json;
-      policies[env] = policy.isEmpty ? null : policy;
-    }
-    if (account != _keys || heads.isEmpty) throw const Failure(484);
+    final snapshot = await _snapshot(project);
+    if ((await _request('GET', 'continuity/${id(project)}/plan') as Json)
+        .isNotEmpty)
+      throw const Failure(412);
     final kit = account.prepareRecovery(
-      {
-        'membership': relationship,
-        'device': device,
-        'project': project,
-        'heads': heads,
-        'policies': policies,
-      },
+      snapshot,
       file,
       rootPassword,
       password,

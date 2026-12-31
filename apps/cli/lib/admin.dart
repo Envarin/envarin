@@ -4,6 +4,8 @@ const _help = '''
 account | organization NAME DIRECTORY | personal NAME DIRECTORY
 invite-member ORG SUBJECT | joins | join INVITE NAME DIRECTORY
 members ORG | suspend ORG MEMBERSHIP | cancel-join ORG INVITE
+recovery-pending | recovery-approve PROJECT NONCE exercise|restore|replace OWNER_PIN
+recovery-schedule PROJECT DAYS [now] (0 disables future requests)
 audit-head PROJECT | witness-add PROJECT CLIENT SUBJECT | witness-revoke PROJECT READER
 audit-retention PROJECT ENV [DAYS] | audit-hold PROJECT ENV | audit-release PROJECT ENV HOLD_ID
 audit-expire PROJECT ENV ARCHIVE WITNESS_PIN
@@ -171,6 +173,39 @@ class Administration {
     }
 
     switch (words) {
+      case ['recovery-pending']:
+        return api('GET', 'continuity/pending');
+      case ['recovery-schedule', final project, final days, ...final options]
+          when options.isEmpty || options.length == 1 && options.first == 'now':
+        return api('PUT', 'continuity/$project/schedule', {
+          'days': int.parse(days),
+          'startNow': options.isNotEmpty,
+        });
+      case [
+            'recovery-approve',
+            final project,
+            final nonce,
+            final kind,
+            final owner,
+          ]
+          when {'exercise', 'restore', 'replace'}.contains(kind):
+        final path = 'continuity/$project/vote';
+        final data = await api('GET', path) as Json;
+        final challenge = data['challenge'];
+        if (challenge['nonce'] != nonce ||
+            challenge['kind'] != kind ||
+            data['capsule']['plan']['policy']['project'] != project)
+          throw ApiError(412);
+        final contribution = await proof('continuity', {
+          'request': {
+            'op': 'vote',
+            'capsule': data['capsule'],
+            'challenge': challenge,
+            'expected': owner,
+          },
+        });
+        await api('POST', path, contribution);
+        return {'approved': nonce, 'purpose': kind};
       case ['rotation-check' || 'rotation-tick', final file]:
       case ['rotation-watch', final file, _]:
         if (_identity == null) throw const Rejected();
