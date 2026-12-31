@@ -1173,10 +1173,55 @@ Future<void> exerciseExchange(
         preview.ready,
   );
   check(await status(timeout) == 'pending');
+  await denied(
+    supplier.api.request(
+      'GET',
+      '/v1/sets/projects/$project/dashboard',
+      relationship: supplier.relationship,
+    ),
+    403,
+  );
+  Future<List<OwnerItem>> todo() => owner.ownerDashboard().then(
+    (board) => board.items(DateTime.now(), project: project, environment: prod),
+  );
+  final before = await todo();
+  check(
+    before.any(
+      (item) =>
+          item.kind == OwnerKind.proposals &&
+          item.ref == timeout &&
+          item.scope.title == 'API' &&
+          item.ready,
+    ),
+  );
+  check(
+    before.any(
+      (item) => item.kind == OwnerKind.expiring && item.ref == b.$2['id'],
+    ),
+  );
+  check(
+    before.any(
+      (item) => item.kind == OwnerKind.reported && item.scope.revision == 4,
+    ),
+  );
+  check(
+    before.every(
+      (item) => !item.detail.contains(token) && item.scope.environment == prod,
+    ),
+  );
   await denied(supplier.pendingProposals(set), 403);
   await denied(recipient.sentProposals(writer), 403);
   final applied = await owner.approveProposal(preview, '');
   check((await progress(timeout))['published_revision'] == 5);
+  final after = await todo();
+  check(
+    after.any(
+      (item) => item.kind == OwnerKind.outdated && item.title.contains('r4'),
+    ),
+  );
+  check(
+    after.every((item) => item.ref != timeout && item.kind != OwnerKind.drift),
+  );
   await denied(recipient.handoffs(b.$2, deployGrant), 403);
   check((await recipient.handoffs(b.$2, await grant(b.$2))).isEmpty);
   check(
@@ -1253,6 +1298,16 @@ Future<void> exerciseExchange(
     (await pending(pid))['change_id'] == queued['change'] &&
         (await writable())['revision'] == 5,
   );
+  final pendingBoard = await todo();
+  check(pendingBoard.every((item) => item.ref != pid));
+  check(
+    pendingBoard.any(
+      (item) =>
+          item.kind == OwnerKind.approvals &&
+          item.ref == queued['change'] &&
+          !item.ready,
+    ),
+  );
   await denied(owner.approveProposal(review, 'Duplicate'), 409);
   await denied(owner.rejectProposal(set, pid), 409);
   check((await supplier.reviews(await find(supplier))).isEmpty);
@@ -1271,6 +1326,12 @@ Future<void> exerciseExchange(
   );
   await recipient.decideChange(assigned, 'approve', reviewer: reviewer);
   final voted = await progress(pid);
+  check(
+    (await todo()).any(
+      (item) =>
+          item.ref == queued['change'] && item.kind == OwnerKind.publication,
+    ),
+  );
   check(
     voted['approved'] == 1 &&
         voted['status'] == 'review' &&
@@ -2184,6 +2245,15 @@ Future<void> exerciseDeployments(
     468,
   );
   final initial = await owner.inspectRelease(head, env, row, issued.receipt);
+  Future<List<OwnerItem>> monitor() async => (await owner.ownerDashboard())
+      .items(DateTime.now(), project: project, environment: env)
+      .where((item) => item.scope.set == set)
+      .toList();
+  check(
+    (await monitor()).any(
+      (item) => item.kind == OwnerKind.unknown && item.ref == issued.id,
+    ),
+  );
   check(initial['observations'].isEmpty && initial['bundle'] != null);
   stdout.writeln(
     jsonEncode({
@@ -2234,7 +2304,13 @@ Future<void> exerciseDeployments(
             .toSet()
             .containsAll(['Match', 'Mismatch']),
   );
+  check(
+    (await monitor()).any(
+      (item) => item.kind == OwnerKind.drift && item.ref == issued.id,
+    ),
+  );
   final next = await owner.publishRelease(head, env, profile);
+  check(!(await monitor()).any((item) => item.ref == issued.id));
   stdout.writeln('REPLACED');
   check(stdin.readLineSync() == 'INACTIVE');
   final past = await owner.inspectRelease(head, env, row, issued.receipt);

@@ -24,6 +24,7 @@ import 'export_native.dart'
 part 'sharing.dart';
 part 'investigation.dart';
 part 'supplier.dart';
+part 'dashboard.dart';
 part 'value_history.dart';
 part 'recovery.dart';
 part 'continuous.dart';
@@ -61,6 +62,7 @@ part 'change_dialogs.dart';
 
 enum PageId {
   identities('Relationships', LucideIcons.contact),
+  dashboard('Owner dashboard', LucideIcons.layoutDashboard),
   investigate('Investigate', LucideIcons.search),
   supplier('Supplier', LucideIcons.truck),
   projects('Projects', LucideIcons.box),
@@ -119,6 +121,7 @@ class _ConnectedState extends State<ConnectedScreen>
       (workloadTab == 'trust' || workloadTab == 'monitor');
   Json? project, doc, view;
   Json? selectedInvite, receivedGrant;
+  OwnerDashboard? dashboard;
   DeliveryActivity? activity;
   List<Handoff> handoffs = [];
   final List<Json> availableShares = [];
@@ -247,6 +250,7 @@ class _ConnectedState extends State<ConnectedScreen>
 
   void clear() {
     shareExpiry?.cancel();
+    dashboard = null;
     activity = null;
     resetReviews();
     auditSnapshot = null;
@@ -396,6 +400,8 @@ class _ConnectedState extends State<ConnectedScreen>
           'Could not verify this review snapshot. Check the environment and refresh before signing.',
         473 =>
           'The decision receipt could not be matched. Check decision history before trying again.',
+        409 when page == PageId.dashboard =>
+          'This dashboard item changed. Refresh to see the current project and permissions.',
         409 when page == PageId.audit =>
           'Audit history changed during review. Refresh to check the latest snapshot.',
         409 when page == PageId.history =>
@@ -476,6 +482,8 @@ class _ConnectedState extends State<ConnectedScreen>
         rows = await ws.memberships();
         subject = (await ws.who())['subject'];
         invites = await ws.invitations();
+      case PageId.dashboard:
+        await refreshDashboard();
       case PageId.projects:
         project = null;
         rows = await ws.projects();
@@ -628,7 +636,9 @@ class _ConnectedState extends State<ConnectedScreen>
     }
   }
 
-  Future<void> refresh() => page == PageId.supplier && selectedInvite != null
+  Future<void> refresh() => page == PageId.dashboard
+      ? refreshDashboard()
+      : page == PageId.supplier && selectedInvite != null
       ? refreshSupplier()
       : page == PageId.investigate && selectedInvite != null
       ? refreshInvestigation()
@@ -1010,7 +1020,9 @@ class _ConnectedState extends State<ConnectedScreen>
                                 ],
                               ),
                               const SizedBox(height: 20),
-                              if (page == PageId.supplier)
+                              if (page == PageId.dashboard)
+                                ...ownerPage()
+                              else if (page == PageId.supplier)
                                 ...supplierPage()
                               else if (page == PageId.investigate)
                                 ...investigations()
@@ -1092,7 +1104,11 @@ class _ConnectedState extends State<ConnectedScreen>
                   ws.membership != null &&
                       (!item.needsProject ||
                           project != null && ws.membership!['owner'] == true) &&
-                      (![PageId.members, PageId.projects].contains(item) ||
+                      (![
+                            PageId.members,
+                            PageId.projects,
+                            PageId.dashboard,
+                          ].contains(item) ||
                           ws.membership!['owner'] == true))
                 ListTile(
                   shape: RoundedRectangleBorder(

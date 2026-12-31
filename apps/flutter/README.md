@@ -22,6 +22,24 @@ The launcher builds the clients using a temporary environment file. It serves th
 
 The connected UI manages owner-held sets. It signs encrypted changes locally, detects stale revisions and can submit changes that require approval. Use the CLI for additional device creation. A fresh device does not automatically acquire another device’s encrypted sets. Back up the encrypted file and both passwords separately before relying on an identity. Choose continuous coverage or prepare a snapshot kit while the original device is available.
 
+### Owner dashboard
+
+Open **Owner dashboard** in an owner relationship. Returning owners land here unless the relationship has incoming shares. **Projects** remains available for setup. The dashboard covers active projects on the selected owner device. A partial coverage warning identifies projects with sets or environments held on other devices. The client verifies the encrypted heads locally to display set titles.
+
+Select a project, environment or task count to narrow the queue. Use **Refresh** after decisions, deployments or new checks. The snapshot time is UTC. Deadline and observation freshness change locally while you leave the page open.
+
+| Queue | What to check |
+| --- | --- |
+| Supplier proposals | Review one proposed replacement. Outdated or inactive submissions link to the set for inspection. Proposals already in review appear in the approval workflow. |
+| Pending approvals | Each outstanding environment rule shows its recorded votes and any internal minimum. After all thresholds are reached, look under **Needs attention** for **Awaiting publication**. The normal publication checks still apply. |
+| Outdated deployments | Compare the last supplier-reported revision or a non-withdrawn workload release with the approved head. An older revision may have identical effective inputs. New downloads cannot supersede a deployment report. |
+| Expiring access | Check active recipient access, including the earlier membership cutoff, workload access, CI authorizations and Agent jobs. The default horizon is seven days. Choose one, seven, fourteen or thirty days. |
+| Configuration drift | Inspect a current release with a verified mismatch on at least one reporting instance. A job exit, download or supplier report cannot establish drift. |
+
+**Deployment evidence** lists recorded deliveries, including earlier revisions, verified drift and unknown results. Only the latest signed environment observation per instance counts. A mismatch wins a timestamp tie. Checks older than five minutes or more than five seconds ahead are stale. A matching result only covers reporting instances. Environments without recorded delivery activity have no evidence rows.
+
+The dashboard reuses publication receipts verified or issued in this session. After signing in again, choose **Inspect checks**, supply the independently saved receipt and return to the dashboard. The server can withhold reports. A zero drift count alone cannot show that every service was checked.
+
 ### Continuous customer recovery
 
 Use matching V26 builds and synthetic data. The project still needs its online database and the owner's active Keycloak relationship. Use the customer-controlled card for continuous recovery. A snapshot kit works only on an unprotected project at its recorded revision.

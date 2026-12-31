@@ -9,7 +9,7 @@ extension _Investigations on _ConnectedState {
       page = PageId.investigate;
       rows = incoming;
     } else if (ws.membership!['owner'] == true) {
-      await load(PageId.projects);
+      await load(PageId.dashboard);
     } else {
       clear();
       page = PageId.sharing;

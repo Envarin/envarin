@@ -4,10 +4,13 @@ use super::*;
 use std::collections::BTreeSet;
 
 pub(super) fn info(h: &Holder, head: &Head) -> Result<Value> {
-    head.open(h)?.validate()?;
+    let document = head.open(h)?;
+    document.validate()?;
     let context = &head.packet.context;
     ensure(head.revision > 0 && (head.revision == 1) == (context[4] == "initial"))?;
-    Ok(json!({"digest":head.packet.digest()?,"parent":context[4],"source":context[5]}))
+    Ok(
+        json!({"title":document.title,"digest":head.packet.digest()?,"parent":context[4],"source":context[5]}),
+    )
 }
 
 fn effective(doc: &Document, env: &str) -> Result<BTreeMap<String, Value>> {

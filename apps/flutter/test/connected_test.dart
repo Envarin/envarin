@@ -525,6 +525,108 @@ void main() {
   );
 
   test(
+    'dashboard expires access at the exact deadline and excludes past access',
+    () {
+      final now = DateTime.fromMillisecondsSinceEpoch(1000000, isUtc: true);
+      expect(expiresSoon(1000, now, 7), isFalse);
+      expect(expiresSoon(999, now, 7), isFalse);
+      expect(expiresSoon(1001, now, 7), isTrue);
+      expect(expiresSoon(1000 + 86400 * 7, now, 7), isTrue);
+      expect(expiresSoon(1001 + 86400 * 7, now, 7), isFalse);
+      expect(expiresSoon(1001 + 86400 * 7, now, 14), isTrue);
+    },
+  );
+
+  test(
+    'dashboard separates signed runtime observations by instance and freshness',
+    () {
+      final now = DateTime.fromMillisecondsSinceEpoch(1000000);
+      Json report(
+        String instance,
+        int at,
+        bool ok, {
+        String mode = 'environment',
+      }) => {
+        'instance': instance,
+        'observed': '$at',
+        'success': ok,
+        'mode': mode,
+      };
+      final rows = [
+        report('A', 990, true),
+        report('A', 980, false),
+        report('A', 999, false, mode: 'exit'),
+        report('B', 999, false),
+        report('C', 699, false),
+        report('D', 1006, true),
+        report('E', 700, false),
+        report('E', 700, true),
+      ];
+      expect(latestChecks(rows, now), (matches: 1, mismatches: 2, stale: 2));
+      expect(latestChecks(rows.reversed.toList(), now), (
+        matches: 1,
+        mismatches: 2,
+        stale: 2,
+      ));
+      expect(latestChecks(rows, now.add(const Duration(minutes: 6))), (
+        matches: 0,
+        mismatches: 0,
+        stale: 5,
+      ));
+      expect(latestChecks([report('A', 990, false, mode: 'exit')], now), (
+        matches: 0,
+        mismatches: 0,
+        stale: 0,
+      ));
+    },
+  );
+
+  testWidgets(
+    'owner tasks identify the exact service and environment at narrow widths',
+    (tester) async {
+      const scope = (
+        project: 'p',
+        environment: 'e',
+        set: 's',
+        title: 'Payments API',
+        revision: 7,
+      );
+      var opened = false;
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: theme(),
+          home: Scaffold(
+            body: SizedBox(
+              width: 310,
+              child: OwnerTask(
+                const OwnerItem(
+                  scope,
+                  OwnerKind.outdated,
+                  OwnerLink.deployment,
+                  '12345678',
+                  'Supplier reported r6',
+                  'Approved r7  ·  Supplier report only',
+                ),
+                project: 'Customer',
+                environment: 'Production',
+                open: () => opened = true,
+              ),
+            ),
+          ),
+        ),
+      );
+      expect(
+        find.textContaining('Payments API  /  Production'),
+        findsOneWidget,
+      );
+      expect(find.text('Supplier reported r6'), findsOneWidget);
+      expect(find.textContaining('Configuration drift'), findsNothing);
+      await tester.tap(find.text('Deployments'));
+      expect(opened, isTrue);
+    },
+  );
+
+  test(
     'verified checks distinguish partial results from stale reports and job exits',
     () {
       final now = DateTime.fromMillisecondsSinceEpoch(1000000);
